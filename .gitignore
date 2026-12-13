@@ -1,0 +1,6 @@
+# Private health-check data: raw playlist URLs and credentials must never be committed
+state/health/
+*.private.json
+health-batch*.txt
+__pycache__/
+*.pyc
