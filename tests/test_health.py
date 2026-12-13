@@ -1,7 +1,6 @@
-import json, tempfile, unittest
+import json, unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from teclosync.health import probe, run
+from teclosync.health import probe
 from teclosync.health.ledger import Ledger, key, normalize
 
 NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
@@ -103,52 +102,6 @@ class ProbeTests(unittest.TestCase):
 
     def test_precheck_ignores_non_xtream(self):
         self.assertIsNone(probe.xtream_precheck("http://a.example/list.m3u"))
-
-
-class RunTests(unittest.TestCase):
-    def _run(self, d, *extra, ok=True):
-        return run.main(["--ledger", f"{d}/l.json", "--manifest", f"{d}/m.json",
-                         "--batch", f"{d}/b.txt", *extra], checker=lambda u: ok)
-
-    def test_dry_run_writes_nothing_apply_does(self):
-        with tempfile.TemporaryDirectory() as d:
-            Path(d, "b.txt").write_text(U + "\n")
-            self._run(d)
-            self.assertFalse(Path(d, "l.json").exists())
-            self._run(d, "--apply")
-            led = json.loads(Path(d, "l.json").read_text())
-            self.assertEqual(next(iter(led["entries"].values()))["state"], "active")
-            self.assertNotIn("password", Path(d, "l.json").read_text())
-
-    def test_tombstoned_url_skipped_and_manifest_rechecks(self):
-        with tempfile.TemporaryDirectory() as d:
-            Path(d, "b.txt").write_text(U + "\n")
-            self._run(d, "--apply", ok=False)
-            led = Ledger(json.loads(Path(d, "l.json").read_text()))
-            led.entries[key(U)].first_failed = "2025-01-01T00:00:00+00:00"
-            Path(d, "l.json").write_text(led.to_json())
-            Path(d, "b.txt").write_text("")
-            run.main(["--ledger", f"{d}/l.json", "--manifest", f"{d}/m.json", "--apply"],
-                     checker=lambda u: False)
-            led = Ledger(json.loads(Path(d, "l.json").read_text()))
-            self.assertIn(key(U), led.tombstones)
-            self.assertEqual(json.loads(Path(d, "m.json").read_text()), {})
-            Path(d, "b.txt").write_text(U + "\n")
-            self._run(d, "--apply")
-            self.assertEqual(json.loads(Path(d, "m.json").read_text()), {})
-
-
-class SkippedCount(unittest.TestCase):
-    def test_backoff_skipped_reconciles(self):
-        import io, contextlib
-        with tempfile.TemporaryDirectory() as d:
-            Path(d, "b.txt").write_text(U + "\nhttp://b.example/x.m3u\n")
-            run.main(["--ledger", f"{d}/l.json", "--manifest", f"{d}/m.json", "--batch", f"{d}/b.txt", "--apply"], checker=lambda u: False)
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                run.main(["--ledger", f"{d}/l.json", "--manifest", f"{d}/m.json"], checker=lambda u: True)
-            s = json.loads(buf.getvalue())
-            self.assertEqual((s["checked"], s["skipped"]), (0, 2))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,57 @@
+name: Teclosync health check
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: probe and report only, write nothing to R2"
+        type: boolean
+        default: true
+  schedule:
+    # 01:00 UTC, ahead of the 03:00 UTC catalogue refresh.
+    - cron: "0 1 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teclosync-health
+  cancel-in-progress: false
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Resolve mode
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          APPLY_VAR: ${{ vars.TECLOSYNC_HEALTH_APPLY }}
+        run: |
+          apply=false
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" = "false" ]; then apply=true; fi
+          if [ "$EVENT" = "schedule" ] && [ "$APPLY_VAR" = "true" ]; then apply=true; fi
+          echo "apply=$apply" >> "$GITHUB_OUTPUT"
+          echo "Mode: apply=$apply"
+      - name: Run health check
+        env:
+          TECLOSYNC_S3_BUCKET: ${{ vars.TECLOSYNC_S3_BUCKET }}
+          TECLOSYNC_S3_ENDPOINT: ${{ vars.TECLOSYNC_S3_ENDPOINT }}
+          TECLOSYNC_S3_REGION: ${{ vars.TECLOSYNC_S3_REGION }}
+          TECLOSYNC_S3_PREFIX: ${{ vars.TECLOSYNC_S3_PREFIX }}
+          TECLOSYNC_S3_ACCESS_KEY_ID: ${{ secrets.TECLOSYNC_S3_ACCESS_KEY_ID }}
+          TECLOSYNC_S3_SECRET_ACCESS_KEY: ${{ secrets.TECLOSYNC_S3_SECRET_ACCESS_KEY }}
+          APPLY: ${{ steps.mode.outputs.apply }}
+        run: |
+          flag=""
+          if [ "$APPLY" = "true" ]; then flag="--apply"; fi
+          python -m teclosync.health.run $flag --max-seconds 2100
