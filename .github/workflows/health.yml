@@ -48,6 +48,7 @@ jobs:
           TECLOSYNC_S3_ENDPOINT: ${{ vars.TECLOSYNC_S3_ENDPOINT }}
           TECLOSYNC_S3_REGION: ${{ vars.TECLOSYNC_S3_REGION }}
           TECLOSYNC_S3_PREFIX: ${{ vars.TECLOSYNC_S3_PREFIX }}
+          TECLOSYNC_HEALTH_PREFIX: ${{ vars.TECLOSYNC_HEALTH_PREFIX }}
           TECLOSYNC_S3_ACCESS_KEY_ID: ${{ secrets.TECLOSYNC_S3_ACCESS_KEY_ID }}
           TECLOSYNC_S3_SECRET_ACCESS_KEY: ${{ secrets.TECLOSYNC_S3_SECRET_ACCESS_KEY }}
           APPLY: ${{ steps.mode.outputs.apply }}

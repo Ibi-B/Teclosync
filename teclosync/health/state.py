@@ -3,7 +3,7 @@ import hashlib, json
 from datetime import datetime, timezone
 from .ledger import Ledger
 
-STATE = "health/state"
+STATE = "state"
 KEEP_VERSIONS = 10
 
 
@@ -63,9 +63,11 @@ def prune(store, keep: int = KEEP_VERSIONS) -> int:
         if pointer:
             pinned.add(pointer["version"])
     keys = store.list_keys(f"{STATE}/versions")
-    versions = sorted({k.split("/")[3] for k in keys}, reverse=True)
+    root = f"{STATE}/versions/"
+    version_of = lambda k: k[len(root):].split("/")[0]
+    versions = sorted({version_of(k) for k in keys}, reverse=True)
     protected = set(versions[:keep]) | pinned
-    doomed = [k for k in keys if k.split("/")[3] not in protected]
+    doomed = [k for k in keys if version_of(k) not in protected]
     for k in doomed:
         store.delete(k)
     return len(doomed)

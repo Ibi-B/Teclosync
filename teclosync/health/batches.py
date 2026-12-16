@@ -3,7 +3,7 @@ import hashlib, json
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-INCOMING = "health/incoming"
+INCOMING = "incoming"
 MAX_LINES = 5000
 MAX_BYTES = 2_000_000
 
@@ -15,6 +15,14 @@ class Batch:
     bad_lines: int
 
 
+PLAYLIST_MARKER = "#EXT"
+
+
+def _clean(line: str) -> str:
+    """Strip whitespace and any UTF-8 BOM (U+FEFF) from both ends of a line."""
+    return line.strip(" \t\r\n\ufeff")
+
+
 def _load(store, batch_id: str) -> Batch:
     meta = json.loads(store.get(f"{INCOMING}/{batch_id}.meta.json"))
     if meta.get("schema") != 1:
@@ -24,7 +32,9 @@ def _load(store, batch_id: str) -> Batch:
         raise ValueError("payload")
     if hashlib.sha256(payload).hexdigest() != meta.get("sha256"):
         raise ValueError("sha256")
-    lines = [l.strip() for l in payload.decode("utf-8").splitlines()]
+    lines = [_clean(l) for l in payload.decode("utf-8").splitlines()]
+    if any(l.upper().startswith(PLAYLIST_MARKER) for l in lines):
+        raise ValueError("playlist_body")
     lines = [l for l in lines if l and not l.startswith("#")]
     if len(lines) > MAX_LINES or len(lines) != meta.get("count"):
         raise ValueError("count")

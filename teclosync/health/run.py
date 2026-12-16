@@ -35,7 +35,7 @@ def main(argv=None, checker=None, store=None) -> int:
 
     ledger, manifest, pointer = state.load(store)
     valid, invalid, uncommitted = read_incoming(store)
-    leftovers = [b for b in uncommitted if any(store.get(f"health/{d}/{b}.meta.json") is not None for d in ("processed", "rejected"))]
+    leftovers = [b for b in uncommitted if any(store.get(f"{d}/{b}.meta.json") is not None for d in ("processed", "rejected"))]
     pending_uploads = len(uncommitted) - len(leftovers)
 
     added = dupes = bad_lines = 0
@@ -90,9 +90,9 @@ def main(argv=None, checker=None, store=None) -> int:
                 return 1
             # meta first: a crash can then only leave an uncommitted .txt, never an orphan meta.
             for bid, dest in [(b.batch_id, "processed") for b in valid] + [(b, "rejected") for b in invalid]:
-                store.move(f"{INCOMING}/{bid}.meta.json", f"health/{dest}/{bid}.meta.json")
-                store.move(f"{INCOMING}/{bid}.txt", f"health/{dest}/{bid}.txt")
-            store.put(f"health/reports/{run_id}.json", json.dumps(summary, sort_keys=True).encode())
+                store.move(f"{INCOMING}/{bid}.meta.json", f"{dest}/{bid}.meta.json")
+                store.move(f"{INCOMING}/{bid}.txt", f"{dest}/{bid}.txt")
+            store.put(f"reports/{run_id}.json", json.dumps(summary, sort_keys=True).encode())
         for bid in leftovers:
             store.delete(f"{INCOMING}/{bid}.txt")
 
