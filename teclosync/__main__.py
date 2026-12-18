@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from teclosync import progress
 from teclosync.build import build_artifacts
 from teclosync.config import load_sources
 from teclosync.external_state import SnapshotStore, sha256_file
@@ -70,14 +71,17 @@ def add_health_sources(enabled_sources):
     """Opt-in bridge: append ledger-active health URLs as refresh sources.
 
     Returns (bridged source IDs, counts-only info). Never records URLs or messages.
+    The number of bridged sources is capped by TECLOSYNC_HEALTH_BRIDGE_LIMIT
+    (unset or empty means no limit beyond the bridge maximum).
     """
     ids = set()
     info = {'enabled': True}
     try:
-        from teclosync.health.bridge import load_health_sources
+        from teclosync.health.bridge import load_health_sources, resolve_limit
         from teclosync.health.r2 import HealthStore
 
-        bridged, stats = load_health_sources(HealthStore.from_env())
+        limit = resolve_limit(os.environ.get('TECLOSYNC_HEALTH_BRIDGE_LIMIT'))
+        bridged, stats = load_health_sources(HealthStore.from_env(), limit=limit)
         known = {source['id'] for source in enabled_sources}
         for source in bridged:
             if source['id'] not in known:
@@ -85,6 +89,7 @@ def add_health_sources(enabled_sources):
                 known.add(source['id'])
                 ids.add(source['id'])
         info.update(stats)
+        info['limit'] = limit
         info['added'] = len(ids)
     except Exception as error:
         info['error'] = type(error).__name__
@@ -111,37 +116,47 @@ def run_refresh(args):
     enabled_sources = [source for source in sources if source.get('enabled', False)]
     bridge_ids, bridge_info = set(), None
     if os.environ.get('TECLOSYNC_HEALTH_BRIDGE') == '1':
-        bridge_ids, bridge_info = add_health_sources(enabled_sources)
+        with progress.phase('bridge_load'):
+            bridge_ids, bridge_info = add_health_sources(enabled_sources)
+        progress.log(
+            'bridge',
+            **{
+                key: value
+                for key, value in bridge_info.items()
+                if isinstance(value, (int, str))
+            },
+        )
     store = None
     current_pointer = None
     restored = False
 
     if args.publish:
         try:
-            store = SnapshotStore(
-                bucket=os.environ['TECLOSYNC_S3_BUCKET'],
-                endpoint_url=os.environ['TECLOSYNC_S3_ENDPOINT'],
-                access_key_id=os.environ['TECLOSYNC_S3_ACCESS_KEY_ID'],
-                secret_access_key=os.environ['TECLOSYNC_S3_SECRET_ACCESS_KEY'],
-                prefix=os.environ.get('TECLOSYNC_S3_PREFIX', 'telclosync/state'),
-                region=os.environ.get('TECLOSYNC_S3_REGION', 'auto'),
-            )
-            current_pointer = store.read_current_pointer()
-            state_key = (
-                current_pointer.get('state_key')
-                if isinstance(current_pointer, dict)
-                else None
-            )
-            expected_state_sha256 = (
-                current_pointer.get('state_sha256')
-                if isinstance(current_pointer, dict)
-                else None
-            )
-            restored = store.download_state_database(
-                args.database,
-                key=state_key,
-                expected_sha256=expected_state_sha256,
-            )
+            with progress.phase('state_restore'):
+                store = SnapshotStore(
+                    bucket=os.environ['TECLOSYNC_S3_BUCKET'],
+                    endpoint_url=os.environ['TECLOSYNC_S3_ENDPOINT'],
+                    access_key_id=os.environ['TECLOSYNC_S3_ACCESS_KEY_ID'],
+                    secret_access_key=os.environ['TECLOSYNC_S3_SECRET_ACCESS_KEY'],
+                    prefix=os.environ.get('TECLOSYNC_S3_PREFIX', 'telclosync/state'),
+                    region=os.environ.get('TECLOSYNC_S3_REGION', 'auto'),
+                )
+                current_pointer = store.read_current_pointer()
+                state_key = (
+                    current_pointer.get('state_key')
+                    if isinstance(current_pointer, dict)
+                    else None
+                )
+                expected_state_sha256 = (
+                    current_pointer.get('state_sha256')
+                    if isinstance(current_pointer, dict)
+                    else None
+                )
+                restored = store.download_state_database(
+                    args.database,
+                    key=state_key,
+                    expected_sha256=expected_state_sha256,
+                )
         except Exception as error:
             diagnostics = {
                 'run_id': run_id,
@@ -160,7 +175,8 @@ def run_refresh(args):
     for source in enabled_sources:
         database.register_source(source)
         database.begin_source_run(source['id'], run_id, started_at.isoformat())
-    refresh_result = asyncio.run(refresh_sources(database, enabled_sources, run_id))
+    with progress.phase('refresh', sources=len(enabled_sources)):
+        refresh_result = asyncio.run(refresh_sources(database, enabled_sources, run_id))
     scrub_bridge_results(refresh_result, bridge_ids)
     diagnostics = {
         'run_id': run_id,
@@ -173,13 +189,15 @@ def run_refresh(args):
     if bridge_info is not None:
         diagnostics['health_bridge'] = bridge_info
     try:
-        validation_report = validate_refresh(database, enabled_sources, refresh_result)
+        with progress.phase('validate'):
+            validation_report = validate_refresh(database, enabled_sources, refresh_result)
         diagnostics['validation'] = validation_report
         if not validation_report['publication_allowed']:
             raise ValidationError('publication_not_allowed')
         statuses = source_freshness(database, enabled_sources, refresh_result)
         diagnostics['source_freshness'] = statuses
-        manifest = build_artifacts(database, args.output, run_id, source_status=statuses)
+        with progress.phase('build'):
+            manifest = build_artifacts(database, args.output, run_id, source_status=statuses)
         diagnostics['artifacts'] = manifest['artifacts']
         try:
             public_catalogue = write_public_catalogue(
@@ -202,15 +220,16 @@ def run_refresh(args):
                 f'{type(error).__name__}: {error}'
             )
         if args.publish:
-            manifest_key = store.publish_release(manifest, run_id, args.output)
-            state_key = store.upload_state_database(args.database, run_id=run_id)
-            new_release_pointer = {
-                'run_id': run_id,
-                'manifest_key': manifest_key,
-                'state_key': state_key,
-                'state_sha256': sha256_file(args.database),
-            }
-            rotation = StateRotator(store).promote(new_release_pointer)
+            with progress.phase('publish'):
+                manifest_key = store.publish_release(manifest, run_id, args.output)
+                state_key = store.upload_state_database(args.database, run_id=run_id)
+                new_release_pointer = {
+                    'run_id': run_id,
+                    'manifest_key': manifest_key,
+                    'state_key': state_key,
+                    'state_sha256': sha256_file(args.database),
+                }
+                rotation = StateRotator(store).promote(new_release_pointer)
             diagnostics['publish_succeeded'] = True
             diagnostics['current_pointer'] = rotation['current']
             diagnostics['previous_pointer'] = rotation['previous']

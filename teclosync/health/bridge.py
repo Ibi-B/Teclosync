@@ -7,6 +7,23 @@ MAX_SOURCES = 200
 CATEGORY = "community"
 
 
+def resolve_limit(value) -> int:
+    """Parse TECLOSYNC_HEALTH_BRIDGE_LIMIT.
+
+    Unset, empty, invalid or non-positive values mean no limit (MAX_SOURCES).
+    Larger values are capped at MAX_SOURCES.
+    """
+    if value is None:
+        return MAX_SOURCES
+    try:
+        parsed = int(str(value).strip())
+    except ValueError:
+        return MAX_SOURCES
+    if parsed <= 0:
+        return MAX_SOURCES
+    return min(parsed, MAX_SOURCES)
+
+
 def _usable(url) -> bool:
     if not isinstance(url, str):
         return False
