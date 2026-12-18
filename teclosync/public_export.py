@@ -24,6 +24,7 @@ _SENSITIVE_QUERY_KEYS = {
     'sig', 'jwt', 'key', 'xamzcredential', 'xamzsignature',
     'xamzsecuritytoken', 'xgoogcredential', 'xgoogsignature',
     'hdnea', 'hdntl', 'policy', 'keypairid',
+    'username', 'user', 'usr', 'login', 'pass', 'pwd', 'pw',
 }
 _PRIVATE_HOST_SUFFIXES = (
     '.localhost', '.local', '.internal', '.lan', '.home', '.home.arpa',
