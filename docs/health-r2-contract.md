@@ -1,0 +1,66 @@
+# Health check: R2 batch contract
+
+All keys are relative to the health prefix: `TECLOSYNC_HEALTH_PREFIX`, default `telclosync/health`
+(empty or whitespace falls back to the default; it can never be the bucket root). It is a sibling of the
+production prefix `telclosync/state`, not inside it, so production audit and cleanup scripts never see it.
+The store refuses a health prefix that equals, contains or sits inside `TECLOSYNC_S3_PREFIX`.
+
+```
+incoming/{batchId}.txt          one http(s) URL per line; blank lines and # comments ignored
+incoming/{batchId}.meta.json    commit marker, written LAST (a .txt without it = upload in flight)
+state/current.json              pointer: version, ledgerSha256, manifestSha256, updatedAt
+state/previous.json             pointer to the prior version
+state/versions/{runId}/ledger.json
+state/versions/{runId}/manifest.json   PRIVATE: raw URLs
+processed/{batchId}.{txt,meta.json}    after a successful --apply
+rejected/{batchId}.{txt,meta.json}     invalid batches
+reports/{runId}.json                   counts only
+```
+
+With the default prefix, the full object key of a new batch is `telclosync/health/incoming/{batchId}.txt`.
+
+## Batch rules
+- `batchId`: UTC timestamp plus a short random suffix, e.g. `20261213T180000Z-ab12`.
+- Max 5,000 lines and 2 MB. Non-http(s) lines are counted as `badLines` and ignored.
+- Lines are stripped of whitespace and any UTF-8 BOM before checks. Other `#` lines are comments, but a batch
+  containing a line that starts with `#EXT` (case-insensitive: `#EXTM3U`, `#EXTINF`, ...) is an M3U playlist
+  body, not a list of playlist URLs. It is invalid (`playlist_body`) so channel links are never ingested as playlists.
+- `meta.json`: `{"schema": 1, "batchId": "...", "count": N, "sha256": "<hex>"}`.
+  - `sha256` is the lowercase hex digest of the raw `.txt` bytes.
+  - `count` is the number of non-blank lines that do not start with `#`, including lines that are
+    not valid http(s) URLs (so a plain line counter in H0 matches). `badLines` is a subset of it.
+- Only a batch whose `.meta.json` exists and fails validation (missing `.txt`, bad schema, hash or
+  count mismatch, playlist body) is invalid: it is counted in `invalidBatches` and moved to `rejected/` on `--apply`.
+  The run continues.
+- A `.txt` with no `.meta.json` is an upload in flight. It is never moved or counted as invalid;
+  it is reported as `uncommitted`. If a `.txt` remains after its meta was already archived (a crash
+  mid-move), the next `--apply` deletes the leftover `.txt`.
+- Writers upload `.txt` first and `.meta.json` last. Batches are immutable.
+
+## Dry run vs apply
+- Dry run (default): reads `incoming/` and `state/`, probes, prints a counts-only summary.
+  Writes, moves and deletes nothing in R2.
+- `--apply`: writes a new state version, switches `current.json` (previous.json keeps the old one),
+  then moves `.meta.json` first and `.txt` second to `processed/` or `rejected/` (a crash can only
+  leave an uncommitted `.txt`, never an orphan meta), then writes the report.
+  If `current.json` changed during the run, nothing is written and the run exits 1 (`state_conflict`).
+- Pruning keeps the 10 newest versions plus whatever `current.json` and `previous.json` point to.
+
+## Cloudflare setup (manual)
+Lifecycle rules, 14-day expiry. Arguments are `<bucket> [name] [prefix]` (the name is also `--id`).
+With the default health prefix:
+
+```
+npx wrangler r2 bucket lifecycle add <bucket> health-processed "telclosync/health/processed/" --expire-days 14
+npx wrangler r2 bucket lifecycle add <bucket> health-rejected  "telclosync/health/rejected/"  --expire-days 14
+```
+
+Long-lived R2 API tokens are scoped to buckets, not prefixes, and an R2 bucket binding grants full
+bucket access. If the intake is a Worker, "write-only" must be enforced in the Worker's route logic:
+accept uploads only, only under `incoming/`, with no read or list route. The Worker must apply the same
+prefix rule as `HealthStore` (empty or whitespace falls back to `telclosync/health`).
+
+## Rollout
+1. Run the workflow manually with `dry_run` = true on the first batch.
+2. Run with `dry_run` = false (shadow mode: ledger fills, nothing is published).
+3. Set repo variable `TECLOSYNC_HEALTH_APPLY` = `true` to let the 01:00 UTC schedule write state.
