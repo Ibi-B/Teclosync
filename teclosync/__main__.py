@@ -66,12 +66,52 @@ def source_freshness(database, sources, refresh_result):
     return statuses
 
 
+def add_health_sources(enabled_sources):
+    """Opt-in bridge: append ledger-active health URLs as refresh sources.
+
+    Returns (bridged source IDs, counts-only info). Never records URLs or messages.
+    """
+    ids = set()
+    info = {'enabled': True}
+    try:
+        from teclosync.health.bridge import load_health_sources
+        from teclosync.health.r2 import HealthStore
+
+        bridged, stats = load_health_sources(HealthStore.from_env())
+        known = {source['id'] for source in enabled_sources}
+        for source in bridged:
+            if source['id'] not in known:
+                enabled_sources.append(source)
+                known.add(source['id'])
+                ids.add(source['id'])
+        info.update(stats)
+        info['added'] = len(ids)
+    except Exception as error:
+        info['error'] = type(error).__name__
+    return ids, info
+
+
+def scrub_bridge_results(refresh_result, bridge_ids):
+    if not bridge_ids or not isinstance(refresh_result, dict):
+        return
+    for item in refresh_result.get('sources', []):
+        if not isinstance(item, dict) or item.get('source_id') not in bridge_ids:
+            continue
+        item.pop('rejected_stream_examples', None)
+        reason = item.get('reason')
+        if isinstance(reason, str):
+            item['reason'] = reason.split(':', 1)[0]
+
+
 def run_refresh(args):
     started_at = datetime.now(timezone.utc)
     run_id = started_at.strftime('%Y%m%dT%H%M%SZ')
     diagnostics_path = Path(args.diagnostics) / f'refresh-{run_id}.json'
     sources = load_sources(args.config)
     enabled_sources = [source for source in sources if source.get('enabled', False)]
+    bridge_ids, bridge_info = set(), None
+    if os.environ.get('TECLOSYNC_HEALTH_BRIDGE') == '1':
+        bridge_ids, bridge_info = add_health_sources(enabled_sources)
     store = None
     current_pointer = None
     restored = False
@@ -121,6 +161,7 @@ def run_refresh(args):
         database.register_source(source)
         database.begin_source_run(source['id'], run_id, started_at.isoformat())
     refresh_result = asyncio.run(refresh_sources(database, enabled_sources, run_id))
+    scrub_bridge_results(refresh_result, bridge_ids)
     diagnostics = {
         'run_id': run_id,
         'started_at': started_at.isoformat(),
@@ -129,6 +170,8 @@ def run_refresh(args):
         'last_good_restored': restored,
         'sources': refresh_result['sources'],
     }
+    if bridge_info is not None:
+        diagnostics['health_bridge'] = bridge_info
     try:
         validation_report = validate_refresh(database, enabled_sources, refresh_result)
         diagnostics['validation'] = validation_report
