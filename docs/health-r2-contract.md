@@ -6,7 +6,7 @@ production prefix `telclosync/state`, not inside it, so production audit and cle
 The store refuses a health prefix that equals, contains or sits inside `TECLOSYNC_S3_PREFIX`.
 
 ```
-incoming/{batchId}.txt          one http(s) URL per line; blank lines and # comments ignored
+incoming/{batchId}.txt          http(s) URLs, one or more per line (plain, [url](url) or <url>); blank lines and # comments ignored
 incoming/{batchId}.meta.json    commit marker, written LAST (a .txt without it = upload in flight)
 state/current.json              pointer: version, ledgerSha256, manifestSha256, updatedAt
 state/previous.json             pointer to the prior version
@@ -21,14 +21,18 @@ With the default prefix, the full object key of a new batch is `telclosync/healt
 
 ## Batch rules
 - `batchId`: UTC timestamp plus a short random suffix, e.g. `20261213T180000Z-ab12`.
-- Max 5,000 lines and 2 MB. Non-http(s) lines are counted as `badLines` and ignored.
+- Max 5,000 lines and 2 MB.
+- URL extraction: every `http://` or `https://` URL found in a line is used, so plain URLs, Markdown links
+  `[url](url)` or `[text](url)`, `<url>`, quoted URLs and several URLs on one line all work. Trailing
+  `.,;:!?` is dropped, repeats within a line are ignored, and other schemes (`ftp://` ...) are never used.
+  A line with no usable URL is counted as one `badLines` and ignored.
 - Lines are stripped of whitespace and any UTF-8 BOM before checks. Other `#` lines are comments, but a batch
   containing a line that starts with `#EXT` (case-insensitive: `#EXTM3U`, `#EXTINF`, ...) is an M3U playlist
   body, not a list of playlist URLs. It is invalid (`playlist_body`) so channel links are never ingested as playlists.
 - `meta.json`: `{"schema": 1, "batchId": "...", "count": N, "sha256": "<hex>"}`.
   - `sha256` is the lowercase hex digest of the raw `.txt` bytes.
-  - `count` is the number of non-blank lines that do not start with `#`, including lines that are
-    not valid http(s) URLs (so a plain line counter in H0 matches). `badLines` is a subset of it.
+  - `count` is the number of non-blank lines that do not start with `#`, including lines without a usable
+    URL (so a plain line counter in H0 matches). It counts lines, not URLs. `badLines` is a subset of it.
 - Only a batch whose `.meta.json` exists and fails validation (missing `.txt`, bad schema, hash or
   count mismatch, playlist body) is invalid: it is counted in `invalidBatches` and moved to `rejected/` on `--apply`.
   The run continues.

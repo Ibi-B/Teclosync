@@ -1,5 +1,5 @@
 from __future__ import annotations
-import hashlib, json
+import hashlib, json, re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -16,11 +16,27 @@ class Batch:
 
 
 PLAYLIST_MARKER = "#EXT"
+URL_RE = re.compile(r"https?://[^\s<>\"'\[\]()]+", re.IGNORECASE)
+TRAILING = ".,;:!?"
 
 
 def _clean(line: str) -> str:
     """Strip whitespace and any UTF-8 BOM (U+FEFF) from both ends of a line."""
     return line.strip(" \t\r\n\ufeff")
+
+
+def extract_urls(line: str) -> list[str]:
+    """Every usable http(s) URL in a line, in order, without duplicates.
+
+    Accepts plain URLs, Markdown links [url](url), <url>, quoted URLs and several URLs per line.
+    """
+    out: list[str] = []
+    for match in URL_RE.finditer(line):
+        url = match.group(0).rstrip(TRAILING)
+        parts = urlsplit(url)
+        if parts.scheme.lower() in ("http", "https") and parts.hostname and url not in out:
+            out.append(url)
+    return out
 
 
 def _load(store, batch_id: str) -> Batch:
@@ -40,9 +56,9 @@ def _load(store, batch_id: str) -> Batch:
         raise ValueError("count")
     urls, bad = [], 0
     for line in lines:
-        parts = urlsplit(line)
-        if parts.scheme in ("http", "https") and parts.hostname:
-            urls.append(line)
+        found = extract_urls(line)
+        if found:
+            urls.extend(found)
         else:
             bad += 1
     return Batch(batch_id, urls, bad)
