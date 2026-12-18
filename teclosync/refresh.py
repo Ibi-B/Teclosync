@@ -1,15 +1,18 @@
 import asyncio
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 import aiohttp
 
+from teclosync import progress
 from teclosync.normalizers.m3u import is_usable_stream_url, normalize_m3u_entry
 from teclosync.parsers.m3u import parse_m3u
 
 MAX_CONCURRENT_SOURCES = 3
 MAX_REDIRECTS = 5
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+HEARTBEAT_SECONDS = 60
 
 
 class SourceRefreshError(Exception):
@@ -147,15 +150,69 @@ async def refresh_source(session, database, source, run_id, started_at):
         }
 
 
-async def refresh_sources(database, sources, run_id=None):
+async def _heartbeat(tracker, interval):
+    while True:
+        await asyncio.sleep(interval)
+        now = time.monotonic()
+        in_flight = ','.join(
+            f'{source_id}:{now - began:.0f}s'
+            for source_id, began in sorted(tracker['in_flight'].items())
+        )
+        progress.log(
+            'heartbeat',
+            done=tracker['done'],
+            total=tracker['total'],
+            failed=tracker['failed'],
+            elapsed_s=now - tracker['start'],
+            in_flight=in_flight or None,
+        )
+
+
+async def refresh_sources(database, sources, run_id=None, heartbeat_seconds=HEARTBEAT_SECONDS):
     if run_id is None:
         run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     started_at = datetime.now(timezone.utc).isoformat()
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_SOURCES)
+    tracker = {
+        'total': len(sources),
+        'done': 0,
+        'failed': 0,
+        'in_flight': {},
+        'start': time.monotonic(),
+    }
+    progress.log('refresh_start', total=len(sources), concurrency=MAX_CONCURRENT_SOURCES)
     async with aiohttp.ClientSession() as session:
         async def run(source):
             async with semaphore:
-                return await refresh_source(session, database, source, run_id, started_at)
+                tracker['in_flight'][source['id']] = time.monotonic()
+                try:
+                    result = await refresh_source(session, database, source, run_id, started_at)
+                finally:
+                    began = tracker['in_flight'].pop(source['id'], None)
+                elapsed = time.monotonic() - began if began is not None else 0.0
+                tracker['done'] += 1
+                if result.get('status') != 'healthy':
+                    tracker['failed'] += 1
+                progress.log_source(result, elapsed)
+                return result
 
-        results = await asyncio.gather(*(run(source) for source in sources))
+        heartbeat = None
+        if heartbeat_seconds and heartbeat_seconds > 0:
+            heartbeat = asyncio.create_task(_heartbeat(tracker, heartbeat_seconds))
+        try:
+            results = await asyncio.gather(*(run(source) for source in sources))
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                try:
+                    await heartbeat
+                except asyncio.CancelledError:
+                    pass
+    progress.log(
+        'refresh_end',
+        done=tracker['done'],
+        total=tracker['total'],
+        failed=tracker['failed'],
+        elapsed_s=time.monotonic() - tracker['start'],
+    )
     return {'run_id': run_id, 'started_at': started_at, 'sources': list(results)}
