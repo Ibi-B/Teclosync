@@ -4,12 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Branch containing the R2 verification implementation
+        description: Branch or ref containing the R2 verification implementation
         required: true
-        type: choice
-        default: feature/teelosync-foundation
-        options:
-          - feature/teelosync-foundation
+        type: string
+        default: main
 
 permissions:
   contents: read

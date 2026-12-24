@@ -13,8 +13,17 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from boto3.s3.transfer import TransferConfig
+
+from teclosync import external_state
 from teclosync.external_state import SnapshotStore, sha256_file
 from teclosync.retention import StateRotator
+
+# R2 requires multipart parts of at least 5 MiB. A 12 MiB artifact copied with
+# 5 MiB parts takes three upload_part_copy calls, so the multipart path that
+# production uses for the 3+ GB state database is exercised here as well.
+MULTIPART_ARTIFACT_BYTES = 12 * 1024 * 1024
+MULTIPART_PART_BYTES = 5 * 1024 * 1024
 
 
 def build_test_release(store, root, run_id, value):
@@ -28,6 +37,9 @@ def build_test_release(store, root, run_id, value):
         encoding='utf-8',
     )
     digest = sha256_file(artifact)
+    padding = output / 'padding.bin'
+    seed = hashlib.sha256(f'{run_id}:{value}'.encode()).digest()
+    padding.write_bytes((seed * (MULTIPART_ARTIFACT_BYTES // len(seed) + 1))[:MULTIPART_ARTIFACT_BYTES])
     manifest = {
         'schema_version': 1,
         'run_id': run_id,
@@ -38,6 +50,11 @@ def build_test_release(store, root, run_id, value):
             'sha256': digest,
             'bytes': artifact.stat().st_size,
             'channel_count': 1,
+        }, {
+            'id': 'padding',
+            'path': padding.name,
+            'sha256': sha256_file(padding),
+            'bytes': padding.stat().st_size,
         }],
         'sources': [],
     }
@@ -121,6 +138,27 @@ def assert_release_is_readable(store, pointer, expected_value):
             raise RuntimeError(f'state_restore_mismatch:{pointer["run_id"]}:{row}')
 
 
+def assert_copy_recorded_hash_metadata(store, pointer):
+    """Every object of a rotated release must carry its SHA-256 as metadata."""
+    manifest = json.loads(store.download_to_bytes(pointer['manifest_key']))
+    release_prefix = pointer['manifest_key'].rsplit('/', 1)[0]
+    expected = {
+        pointer['state_key']: (pointer['state_sha256'], None),
+    }
+    for artifact in manifest['artifacts']:
+        expected[f'{release_prefix}/{artifact["path"]}'] = (
+            artifact['sha256'],
+            artifact.get('bytes'),
+        )
+    for key, (sha256, size) in expected.items():
+        head = store.client.head_object(Bucket=store.bucket, Key=key)
+        recorded = (head.get('Metadata') or {}).get('sha256')
+        if recorded != sha256:
+            raise RuntimeError(f'server_side_copy_lost_hash_metadata:{key.rsplit("/", 1)[-1]}')
+        if size is not None and head['ContentLength'] != size:
+            raise RuntimeError(f'server_side_copy_size_mismatch:{key.rsplit("/", 1)[-1]}')
+
+
 def main():
     configured_prefix = os.environ.get('TECLOSYNC_S3_PREFIX', '').strip('/')
     if not configured_prefix.startswith('telclosync/verification/'):
@@ -146,6 +184,22 @@ def main():
         'success': False,
     }
 
+    # Force the multipart copy path for the 12 MiB test artifact, and count the
+    # upload_part_copy calls so the check cannot pass without exercising it.
+    external_state.COPY_CONFIG = TransferConfig(
+        multipart_threshold=MULTIPART_PART_BYTES,
+        multipart_chunksize=MULTIPART_PART_BYTES,
+        max_concurrency=4,
+    )
+    part_copies = []
+    original_upload_part_copy = store.client.upload_part_copy
+
+    def counting_upload_part_copy(**kwargs):
+        part_copies.append(kwargs['PartNumber'])
+        return original_upload_part_copy(**kwargs)
+
+    store.client.upload_part_copy = counting_upload_part_copy
+
     try:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -164,6 +218,12 @@ def main():
             if current != third['current'] or previous != third['previous']:
                 raise RuntimeError('current_previous_pointer_rotation_mismatch')
             result['checks'].append('current and previous release rotation')
+
+            if len(part_copies) < 3:
+                raise RuntimeError(f'multipart_copy_path_not_exercised:{len(part_copies)}')
+            result['checks'].append(
+                f'server-side multipart copy of a 12 MiB artifact ({len(part_copies)} part copies)'
+            )
 
             if not store.object_exists(
                 store.object_key('archive/check-1/manifest.json')
@@ -186,6 +246,10 @@ def main():
                 raise RuntimeError('archived_release_pointer_missing')
             assert_release_is_readable(store, archived, 1)
             result['checks'].append('current, previous, and archived artifact/state restore with SHA-256')
+
+            for pointer in (current, previous, archived):
+                assert_copy_recorded_hash_metadata(store, pointer)
+            result['checks'].append('server-side copies keep SHA-256 metadata and size')
 
             failing_store = AmbiguousCurrentWrite(store, 'check-4')
             try:
