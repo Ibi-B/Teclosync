@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import boto3
+from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
 from teclosync import progress
@@ -13,6 +14,21 @@ from teclosync import progress
 # Per-object publish_op lines are logged only for objects at least this large;
 # smaller objects (pointers, manifests) still count towards the step totals.
 LOG_MIN_BYTES = 1024 * 1024
+# Large objects are never held in memory: they are read and hashed in chunks.
+STREAM_CHUNK_BYTES = 8 * 1024 * 1024
+# Server-side copies use multipart upload_part_copy above this size, so objects
+# beyond the 5 GiB single-request limit still copy. Nothing passes through RAM.
+COPY_PART_BYTES = 256 * 1024 * 1024
+COPY_CONFIG = TransferConfig(
+    multipart_threshold=COPY_PART_BYTES,
+    multipart_chunksize=COPY_PART_BYTES,
+    max_concurrency=8,
+)
+# Every object is uploaded and copied with its SHA-256 as user metadata.
+SHA256_METADATA_KEY = 'sha256'
+# Rotation destinations whose copies are also read back and re-hashed. Other
+# destinations (previous, archive) are verified by size and recorded hash.
+READBACK_DESTINATIONS = frozenset({'current'})
 
 
 class ExternalStateError(Exception):
@@ -52,6 +68,8 @@ class SnapshotStore:
             'down_s': 0.0,
             'up_bytes': 0,
             'up_s': 0.0,
+            'copy_bytes': 0,
+            'copy_s': 0.0,
             'hash_bytes': 0,
             'hash_s': 0.0,
         }
@@ -76,6 +94,8 @@ class SnapshotStore:
                 down_s=totals['down_s'],
                 up_mb=totals['up_bytes'] / 1e6,
                 up_s=totals['up_s'],
+                copy_mb=totals['copy_bytes'] / 1e6,
+                copy_s=totals['copy_s'],
                 hash_mb=totals['hash_bytes'] / 1e6,
                 hash_s=totals['hash_s'],
                 peak_rss_mb=progress.peak_rss_mb(),
@@ -113,10 +133,48 @@ class SnapshotStore:
         self._record('hash', Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
         return digest
 
-    def _upload_file(self, path, key):
+    def _upload_file(self, path, key, sha256):
         began = time.perf_counter()
-        self.client.upload_file(str(path), self.bucket, key)
+        self.client.upload_file(
+            str(path),
+            self.bucket,
+            key,
+            ExtraArgs={'Metadata': {SHA256_METADATA_KEY: sha256}},
+        )
         self._record('up', Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
+
+    def _stream_object(self, key, sink=None):
+        """Read one object in chunks and return (sha256, byte count).
+
+        Each chunk is hashed and, when a sink is given, written to it, so memory
+        use stays at one chunk however large the object is.
+        """
+        response = self.client.get_object(Bucket=self.bucket, Key=key)
+        body = response['Body']
+        digest = hashlib.sha256()
+        total = 0
+        io_s = 0.0
+        hash_s = 0.0
+        while True:
+            began = time.perf_counter()
+            chunk = body.read(STREAM_CHUNK_BYTES)
+            if chunk and sink is not None:
+                sink.write(chunk)
+            io_s += time.perf_counter() - began
+            if not chunk:
+                break
+            began = time.perf_counter()
+            digest.update(chunk)
+            hash_s += time.perf_counter() - began
+            total += len(chunk)
+        name = key.rsplit('/', 1)[-1]
+        self._record('down', name, total, io_s)
+        self._record('hash', name, total, hash_s)
+        return digest.hexdigest(), total
+
+    def _head(self, key):
+        response = self.client.head_object(Bucket=self.bucket, Key=key)
+        return response['ContentLength'], response.get('Metadata') or {}, response.get('ContentType')
 
     def object_key(self, relative_key):
         return f'{self.prefix}/{relative_key.strip("/")}' if self.prefix else relative_key.strip('/')
@@ -126,6 +184,7 @@ class SnapshotStore:
         return code in {'NoSuchKey', '404', 'NotFound'}
 
     def download_to_bytes(self, key):
+        # For small objects only (pointers, manifests). Large objects are streamed.
         began = time.perf_counter()
         response = self.client.get_object(Bucket=self.bucket, Key=key)
         payload = response['Body'].read()
@@ -154,25 +213,24 @@ class SnapshotStore:
         with self.step('restore'):
             prefix = f'{self.prefix}/' if self.prefix else ''
             object_key = key if not prefix or key.startswith(prefix) else self.object_key(key)
-            try:
-                payload = self.download_to_bytes(object_key)
-            except self.client.exceptions.ClientError as error:
-                if self._missing_key(error):
-                    raise ExternalStateError(
-                        f'state_snapshot_missing:{object_key}'
-                    ) from error
-                raise
-            actual = self._sha256_bytes(payload)
-            if expected_sha256 and actual != expected_sha256:
-                raise ExternalStateError(
-                    f'state_snapshot_hash_mismatch:{object_key}:'
-                    f'expected={expected_sha256}:actual={actual}'
-                )
             path = Path(local_path)
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary_path = path.with_name(f'{path.name}.restore-tmp')
             try:
-                temporary_path.write_bytes(payload)
+                try:
+                    with open(temporary_path, 'wb') as sink:
+                        actual, _ = self._stream_object(object_key, sink)
+                except self.client.exceptions.ClientError as error:
+                    if self._missing_key(error):
+                        raise ExternalStateError(
+                            f'state_snapshot_missing:{object_key}'
+                        ) from error
+                    raise
+                if expected_sha256 and actual != expected_sha256:
+                    raise ExternalStateError(
+                        f'state_snapshot_hash_mismatch:{object_key}:'
+                        f'expected={expected_sha256}:actual={actual}'
+                    )
                 os.replace(temporary_path, path)
             finally:
                 if temporary_path.exists():
@@ -189,9 +247,9 @@ class SnapshotStore:
                 else 'state/teclo-sync.db'
             )
             key = self.object_key(relative_key)
-            self._upload_file(path, key)
-            downloaded = self.download_to_bytes(key)
-            if self._sha256_bytes(downloaded) != expected:
+            self._upload_file(path, key, expected)
+            actual, _ = self._stream_object(key)
+            if actual != expected:
                 raise ExternalStateError('state_database_remote_hash_mismatch')
             return key
 
@@ -200,9 +258,9 @@ class SnapshotStore:
         if actual != expected_sha256:
             raise ExternalStateError(f'local_hash_mismatch:{relative_key}')
         key = self.object_key(relative_key)
-        self._upload_file(local_path, key)
-        downloaded = self.download_to_bytes(key)
-        if self._sha256_bytes(downloaded) != expected_sha256:
+        self._upload_file(local_path, key, expected_sha256)
+        remote, _ = self._stream_object(key)
+        if remote != expected_sha256:
             raise ExternalStateError(f'remote_hash_mismatch:{relative_key}')
         return key
 
@@ -265,6 +323,43 @@ class SnapshotStore:
     def delete_pointer(self, name):
         self.client.delete_object(Bucket=self.bucket, Key=self.object_key(name))
 
+    def _server_side_copy(self, source_key, target_key, expected_sha256, readback, label, source_error):
+        """Copy one object inside the bucket without moving its bytes through this host.
+
+        The source is trusted when its recorded SHA-256 metadata matches the
+        expected hash; an object without that metadata (uploaded before it was
+        recorded) is read and hashed once instead. The copy is verified by size
+        and recorded hash, and additionally read back when readback is true or
+        when the copy lost the recorded hash.
+        """
+        source_size, source_meta, content_type = self._head(source_key)
+        if source_meta.get(SHA256_METADATA_KEY) != expected_sha256:
+            actual, _ = self._stream_object(source_key)
+            if actual != expected_sha256:
+                raise ExternalStateError(source_error)
+        extra_args = {
+            'Metadata': {SHA256_METADATA_KEY: expected_sha256},
+            'MetadataDirective': 'REPLACE',
+        }
+        if content_type:
+            extra_args['ContentType'] = content_type
+        began = time.perf_counter()
+        self.client.copy(
+            {'Bucket': self.bucket, 'Key': source_key},
+            self.bucket,
+            target_key,
+            ExtraArgs=extra_args,
+            Config=COPY_CONFIG,
+        )
+        self._record('copy', label, source_size, time.perf_counter() - began)
+        target_size, target_meta, _ = self._head(target_key)
+        if target_size != source_size:
+            raise ExternalStateError(f'remote_size_mismatch:{target_key}')
+        if readback or target_meta.get(SHA256_METADATA_KEY) != expected_sha256:
+            actual, _ = self._stream_object(target_key)
+            if actual != expected_sha256:
+                raise ExternalStateError(f'remote_hash_mismatch:{target_key}')
+
     def copy_release(self, pointer, destination_prefix):
         with self.step(f'copy_{str(destination_prefix).strip("/")}'):
             return self._copy_release(pointer, destination_prefix)
@@ -288,27 +383,35 @@ class SnapshotStore:
 
         source_prefix = manifest_key.rsplit('/', 1)[0]
         target_prefix = self.object_key(f'{destination_prefix.strip("/")}/{run_id}')
+        readback = destination_prefix.strip('/') in READBACK_DESTINATIONS
         for artifact in manifest['artifacts']:
             relative_path = artifact.get('path')
             expected = artifact.get('sha256')
             if not relative_path or not expected or relative_path.startswith('/') or '..' in Path(relative_path).parts:
                 raise ExternalStateError('release_artifact_manifest_invalid')
-            source_key = f'{source_prefix}/{relative_path}'
-            payload = self.download_to_bytes(source_key)
-            actual = self._sha256_bytes(payload)
-            if actual != expected:
-                raise ExternalStateError(f'release_artifact_hash_mismatch:{relative_path}')
-            self._put_verified_bytes(f'{target_prefix}/{relative_path}', payload, expected)
+            self._server_side_copy(
+                f'{source_prefix}/{relative_path}',
+                f'{target_prefix}/{relative_path}',
+                expected,
+                readback,
+                relative_path,
+                f'release_artifact_hash_mismatch:{relative_path}',
+            )
 
         if not state_key:
             raise ExternalStateError('release_pointer_state_key_missing')
-        state_payload = self.download_to_bytes(state_key)
-        state_sha256 = self._sha256_bytes(state_payload)
-        expected_state_sha256 = pointer.get('state_sha256')
-        if not expected_state_sha256 or state_sha256 != expected_state_sha256:
+        state_sha256 = pointer.get('state_sha256')
+        if not state_sha256:
             raise ExternalStateError('release_state_snapshot_hash_mismatch')
         target_state_key = f'{target_prefix}/teclo-sync.db'
-        self._put_verified_bytes(target_state_key, state_payload, state_sha256)
+        self._server_side_copy(
+            state_key,
+            target_state_key,
+            state_sha256,
+            readback,
+            'teclo-sync.db',
+            'release_state_snapshot_hash_mismatch',
+        )
         target_manifest_key = f'{target_prefix}/manifest.json'
         self._put_verified_bytes(
             target_manifest_key,
