@@ -60,6 +60,7 @@ class ExternalStateTests(unittest.TestCase):
                 str(path),
                 'test-bucket',
                 key,
+                ExtraArgs={'Metadata': {'sha256': hashlib.sha256(content).hexdigest()}},
             )
 
     def test_state_database_restore_uses_pointer_key(self):
@@ -250,6 +251,7 @@ class ExternalStateTests(unittest.TestCase):
 
             def __init__(self, objects):
                 self.objects = dict(objects)
+                self.metadata = {}
 
             def get_object(self, Bucket, Key):
                 if Key not in self.objects:
@@ -258,8 +260,22 @@ class ExternalStateTests(unittest.TestCase):
                     raise error
                 return {'Body': io.BytesIO(self.objects[Key])}
 
+            def head_object(self, Bucket, Key):
+                if Key not in self.objects:
+                    error = self.exceptions.ClientError(Key)
+                    error.response = {'Error': {'Code': 'NoSuchKey'}}
+                    raise error
+                return {
+                    'ContentLength': len(self.objects[Key]),
+                    'Metadata': dict(self.metadata.get(Key, {})),
+                }
+
             def put_object(self, Bucket, Key, Body, **kwargs):
                 self.objects[Key] = Body
+
+            def copy(self, CopySource, Bucket, Key, ExtraArgs=None, Config=None):
+                self.objects[Key] = self.objects[CopySource['Key']]
+                self.metadata[Key] = dict((ExtraArgs or {}).get('Metadata', {}))
 
         artifact = b'#EXTM3U\\n#EXTINF:-1,Station\\nhttps://example.test/live\\n'
         state = b'known-good-sqlite-snapshot'
@@ -296,6 +312,10 @@ class ExternalStateTests(unittest.TestCase):
         self.assertEqual(
             store.client.objects[archived['state_key']],
             state,
+        )
+        self.assertEqual(
+            store.client.metadata[archived['state_key']],
+            {'sha256': hashlib.sha256(state).hexdigest()},
         )
 
 
