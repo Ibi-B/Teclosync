@@ -13,6 +13,9 @@ MAX_CONCURRENT_SOURCES = 3
 MAX_REDIRECTS = 5
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 HEARTBEAT_SECONDS = 60
+# Upper bound on the wall-clock time one source may hold a concurrency slot,
+# across all attempts. A source whose own timeout_seconds is larger keeps it.
+MAX_SOURCE_SECONDS = 90
 
 
 class SourceRefreshError(Exception):
@@ -30,10 +33,19 @@ class SourceRefreshError(Exception):
         self.duplicate_count = duplicate_count
 
 
+def _now():
+    return time.monotonic()
+
+
 async def fetch_text(session, source):
-    timeout = aiohttp.ClientTimeout(total=source['timeout_seconds'])
-    last_error = None
+    budget = max(MAX_SOURCE_SECONDS, source['timeout_seconds'])
+    deadline = _now() + budget
+    last_reason = None
     for attempt in range(3):
+        remaining = deadline - _now()
+        if remaining <= 0:
+            break
+        timeout = aiohttp.ClientTimeout(total=min(source['timeout_seconds'], remaining))
         try:
             async with session.get(
                 source['url'],
@@ -43,19 +55,23 @@ async def fetch_text(session, source):
                 headers={'User-Agent': 'Teclosync/0.1'},
             ) as response:
                 if response.status in RETRYABLE_STATUS and attempt < 2:
+                    last_reason = f'http_{response.status}'
                     await asyncio.sleep(2 ** attempt)
                     continue
                 if response.status != 200:
                     raise SourceRefreshError(source['id'], f'http_{response.status}')
                 return await response.text(errors='replace')
-        except (asyncio.TimeoutError, aiohttp.ClientError) as error:
-            last_error = error
+        except asyncio.TimeoutError:
+            # A host that did not answer within its time limit is not retried:
+            # a second and third attempt only hold a concurrency slot longer.
+            # This clause must precede ClientError, because aiohttp's server
+            # timeout errors are subclasses of both.
+            raise SourceRefreshError(source['id'], 'TimeoutError')
+        except aiohttp.ClientError as error:
+            last_reason = type(error).__name__
             if attempt < 2:
                 await asyncio.sleep(2 ** attempt)
-    raise SourceRefreshError(
-        source['id'],
-        type(last_error).__name__ if last_error else 'unknown_error',
-    )
+    raise SourceRefreshError(source['id'], last_reason or 'source_time_budget_exceeded')
 
 
 def ingest_m3u(source, source_url, text, retrieved_at, diagnostics=None):

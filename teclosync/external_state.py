@@ -1,10 +1,18 @@
 import hashlib
 import json
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
+
+from teclosync import progress
+
+# Per-object publish_op lines are logged only for objects at least this large;
+# smaller objects (pointers, manifests) still count towards the step totals.
+LOG_MIN_BYTES = 1024 * 1024
 
 
 class ExternalStateError(Exception):
@@ -20,6 +28,9 @@ def sha256_file(path):
 
 
 class SnapshotStore:
+    _active_totals = None
+    _untracked_totals = None
+
     def __init__(self, bucket, endpoint_url, access_key_id, secret_access_key, prefix='telclosync/state', region='auto'):
         self.bucket = bucket
         self.prefix = prefix.strip('/')
@@ -32,6 +43,81 @@ class SnapshotStore:
             config=Config(retries={'max_attempts': 3}, s3={'addressing_style': 'path'}),
         )
 
+    @staticmethod
+    def _new_totals(step):
+        return {
+            'step': step,
+            'ops': 0,
+            'down_bytes': 0,
+            'down_s': 0.0,
+            'up_bytes': 0,
+            'up_s': 0.0,
+            'hash_bytes': 0,
+            'hash_s': 0.0,
+        }
+
+    @contextmanager
+    def step(self, name):
+        """Group object operations under one counts-only publish_step log line."""
+        previous = self._active_totals
+        totals = self._new_totals(name)
+        self._active_totals = totals
+        began = time.perf_counter()
+        try:
+            yield totals
+        finally:
+            self._active_totals = previous
+            progress.log(
+                'publish_step',
+                step=name,
+                elapsed_s=time.perf_counter() - began,
+                ops=totals['ops'],
+                down_mb=totals['down_bytes'] / 1e6,
+                down_s=totals['down_s'],
+                up_mb=totals['up_bytes'] / 1e6,
+                up_s=totals['up_s'],
+                hash_mb=totals['hash_bytes'] / 1e6,
+                hash_s=totals['hash_s'],
+                peak_rss_mb=progress.peak_rss_mb(),
+            )
+
+    def _record(self, op, name, nbytes, elapsed):
+        totals = self._active_totals
+        if totals is None:
+            if self._untracked_totals is None:
+                self._untracked_totals = self._new_totals('untracked')
+            totals = self._untracked_totals
+        totals['ops'] += 1
+        totals[f'{op}_bytes'] += nbytes
+        totals[f'{op}_s'] += elapsed
+        if nbytes >= LOG_MIN_BYTES:
+            progress.log(
+                'publish_op',
+                step=totals['step'],
+                op=op,
+                object=name,
+                mb=nbytes / 1e6,
+                elapsed_s=elapsed,
+                mb_s=(nbytes / 1e6 / elapsed) if elapsed > 0 else None,
+            )
+
+    def _sha256_bytes(self, payload):
+        began = time.perf_counter()
+        digest = hashlib.sha256(payload).hexdigest()
+        self._record('hash', 'bytes', len(payload), time.perf_counter() - began)
+        return digest
+
+    def _hash_file(self, path):
+        began = time.perf_counter()
+        digest = sha256_file(path)
+        self._record('hash', Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
+        return digest
+
+    def _upload_file(self, path, key):
+        began = time.perf_counter()
+        self.client.upload_file(str(path), self.bucket, key)
+        self._record('up', Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
+
     def object_key(self, relative_key):
         return f'{self.prefix}/{relative_key.strip("/")}' if self.prefix else relative_key.strip('/')
 
@@ -40,16 +126,22 @@ class SnapshotStore:
         return code in {'NoSuchKey', '404', 'NotFound'}
 
     def download_to_bytes(self, key):
+        began = time.perf_counter()
         response = self.client.get_object(Bucket=self.bucket, Key=key)
-        return response['Body'].read()
+        payload = response['Body'].read()
+        self._record('down', key.rsplit('/', 1)[-1], len(payload), time.perf_counter() - began)
+        return payload
 
     def _put_verified_bytes(self, key, payload, expected_sha256=None):
-        expected = expected_sha256 or hashlib.sha256(payload).hexdigest()
-        if hashlib.sha256(payload).hexdigest() != expected:
+        local_sha256 = self._sha256_bytes(payload)
+        expected = expected_sha256 or local_sha256
+        if local_sha256 != expected:
             raise ExternalStateError(f'local_hash_mismatch:{key}')
+        began = time.perf_counter()
         self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
+        self._record('up', key.rsplit('/', 1)[-1], len(payload), time.perf_counter() - began)
         downloaded = self.download_to_bytes(key)
-        if hashlib.sha256(downloaded).hexdigest() != expected:
+        if self._sha256_bytes(downloaded) != expected:
             raise ExternalStateError(f'remote_hash_mismatch:{key}')
         return key
 
@@ -59,56 +151,58 @@ class SnapshotStore:
         # provide a verified immutable snapshot key.
         if not key:
             return False
-        prefix = f'{self.prefix}/' if self.prefix else ''
-        object_key = key if not prefix or key.startswith(prefix) else self.object_key(key)
-        try:
-            payload = self.download_to_bytes(object_key)
-        except self.client.exceptions.ClientError as error:
-            if self._missing_key(error):
+        with self.step('restore'):
+            prefix = f'{self.prefix}/' if self.prefix else ''
+            object_key = key if not prefix or key.startswith(prefix) else self.object_key(key)
+            try:
+                payload = self.download_to_bytes(object_key)
+            except self.client.exceptions.ClientError as error:
+                if self._missing_key(error):
+                    raise ExternalStateError(
+                        f'state_snapshot_missing:{object_key}'
+                    ) from error
+                raise
+            actual = self._sha256_bytes(payload)
+            if expected_sha256 and actual != expected_sha256:
                 raise ExternalStateError(
-                    f'state_snapshot_missing:{object_key}'
-                ) from error
-            raise
-        actual = hashlib.sha256(payload).hexdigest()
-        if expected_sha256 and actual != expected_sha256:
-            raise ExternalStateError(
-                f'state_snapshot_hash_mismatch:{object_key}:'
-                f'expected={expected_sha256}:actual={actual}'
-            )
-        path = Path(local_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = path.with_name(f'{path.name}.restore-tmp')
-        try:
-            temporary_path.write_bytes(payload)
-            os.replace(temporary_path, path)
-        finally:
-            if temporary_path.exists():
-                temporary_path.unlink()
-        return True
+                    f'state_snapshot_hash_mismatch:{object_key}:'
+                    f'expected={expected_sha256}:actual={actual}'
+                )
+            path = Path(local_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = path.with_name(f'{path.name}.restore-tmp')
+            try:
+                temporary_path.write_bytes(payload)
+                os.replace(temporary_path, path)
+            finally:
+                if temporary_path.exists():
+                    temporary_path.unlink()
+            return True
 
     def upload_state_database(self, local_path, run_id=None, relative_prefix='releases'):
-        path = Path(local_path)
-        expected = sha256_file(path)
-        relative_key = (
-            f'{relative_prefix}/{run_id}/teclo-sync.db'
-            if run_id
-            else 'state/teclo-sync.db'
-        )
-        key = self.object_key(relative_key)
-        self.client.upload_file(str(path), self.bucket, key)
-        downloaded = self.download_to_bytes(key)
-        if hashlib.sha256(downloaded).hexdigest() != expected:
-            raise ExternalStateError('state_database_remote_hash_mismatch')
-        return key
+        with self.step('upload_state'):
+            path = Path(local_path)
+            expected = self._hash_file(path)
+            relative_key = (
+                f'{relative_prefix}/{run_id}/teclo-sync.db'
+                if run_id
+                else 'state/teclo-sync.db'
+            )
+            key = self.object_key(relative_key)
+            self._upload_file(path, key)
+            downloaded = self.download_to_bytes(key)
+            if self._sha256_bytes(downloaded) != expected:
+                raise ExternalStateError('state_database_remote_hash_mismatch')
+            return key
 
     def upload_verified(self, local_path, relative_key, expected_sha256):
-        actual = sha256_file(local_path)
+        actual = self._hash_file(local_path)
         if actual != expected_sha256:
             raise ExternalStateError(f'local_hash_mismatch:{relative_key}')
         key = self.object_key(relative_key)
-        self.client.upload_file(str(local_path), self.bucket, key)
+        self._upload_file(local_path, key)
         downloaded = self.download_to_bytes(key)
-        if hashlib.sha256(downloaded).hexdigest() != expected_sha256:
+        if self._sha256_bytes(downloaded) != expected_sha256:
             raise ExternalStateError(f'remote_hash_mismatch:{relative_key}')
         return key
 
@@ -172,6 +266,10 @@ class SnapshotStore:
         self.client.delete_object(Bucket=self.bucket, Key=self.object_key(name))
 
     def copy_release(self, pointer, destination_prefix):
+        with self.step(f'copy_{str(destination_prefix).strip("/")}'):
+            return self._copy_release(pointer, destination_prefix)
+
+    def _copy_release(self, pointer, destination_prefix):
         if not isinstance(pointer, dict):
             raise ExternalStateError('release_pointer_missing')
         run_id = pointer.get('run_id')
@@ -197,7 +295,7 @@ class SnapshotStore:
                 raise ExternalStateError('release_artifact_manifest_invalid')
             source_key = f'{source_prefix}/{relative_path}'
             payload = self.download_to_bytes(source_key)
-            actual = hashlib.sha256(payload).hexdigest()
+            actual = self._sha256_bytes(payload)
             if actual != expected:
                 raise ExternalStateError(f'release_artifact_hash_mismatch:{relative_path}')
             self._put_verified_bytes(f'{target_prefix}/{relative_path}', payload, expected)
@@ -205,7 +303,7 @@ class SnapshotStore:
         if not state_key:
             raise ExternalStateError('release_pointer_state_key_missing')
         state_payload = self.download_to_bytes(state_key)
-        state_sha256 = hashlib.sha256(state_payload).hexdigest()
+        state_sha256 = self._sha256_bytes(state_payload)
         expected_state_sha256 = pointer.get('state_sha256')
         if not expected_state_sha256 or state_sha256 != expected_state_sha256:
             raise ExternalStateError('release_state_snapshot_hash_mismatch')
@@ -225,23 +323,24 @@ class SnapshotStore:
         }
 
     def publish_release(self, manifest, run_id, output_dir, relative_prefix='releases'):
-        output = Path(output_dir)
-        release_prefix = f'{relative_prefix.strip("/")}/{run_id}'
-        for artifact in manifest['artifacts']:
-            local_path = output / artifact['path']
-            self.upload_verified(
-                local_path,
-                f'{release_prefix}/{artifact["path"]}',
-                artifact['sha256'],
+        with self.step('upload_release'):
+            output = Path(output_dir)
+            release_prefix = f'{relative_prefix.strip("/")}/{run_id}'
+            for artifact in manifest['artifacts']:
+                local_path = output / artifact['path']
+                self.upload_verified(
+                    local_path,
+                    f'{release_prefix}/{artifact["path"]}',
+                    artifact['sha256'],
+                )
+            payload = json.dumps(manifest, indent=2, ensure_ascii=False).encode('utf-8')
+            manifest_key = self.object_key(f'{release_prefix}/manifest.json')
+            self._put_verified_bytes(
+                manifest_key,
+                payload,
+                hashlib.sha256(payload).hexdigest(),
             )
-        payload = json.dumps(manifest, indent=2, ensure_ascii=False).encode('utf-8')
-        manifest_key = self.object_key(f'{release_prefix}/manifest.json')
-        self._put_verified_bytes(
-            manifest_key,
-            payload,
-            hashlib.sha256(payload).hexdigest(),
-        )
-        return manifest_key
+            return manifest_key
 
     def upload_diagnostic(self, local_path, run_id, diagnostics_prefix=None):
         path = Path(local_path)
@@ -255,6 +354,10 @@ class SnapshotStore:
         return key
 
     def delete_prefix(self, relative_prefix):
+        with self.step('cleanup'):
+            return self._delete_prefix(relative_prefix)
+
+    def _delete_prefix(self, relative_prefix):
         prefix = self.object_key(relative_prefix).rstrip('/') + '/'
         paginator = self.client.get_paginator('list_objects_v2')
         deleted = 0
