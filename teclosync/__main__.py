@@ -11,6 +11,7 @@ from teclosync.build import build_artifacts
 from teclosync.config import load_sources
 from teclosync.external_state import SnapshotStore, sha256_file
 from teclosync.refresh import refresh_sources
+from teclosync.private_export import write_private_catalogue
 from teclosync.public_export import write_public_catalogue
 from teclosync.retention import StateRotator
 from teclosync.staging import StagingDatabase
@@ -269,6 +270,26 @@ def run_refresh(args):
             diagnostics['public_catalogue_error'] = (
                 f'{type(error).__name__}: {error}'
             )
+        private_catalogue = None
+        if os.environ.get('TECLOSYNC_PRIVATE_EXPORT') == '1':
+            # Opt-in, unfiltered, never written under the public export directory.
+            # Its failure must never block the canonical R2 snapshot rotation.
+            try:
+                with progress.phase('private_export'):
+                    private_catalogue = write_private_catalogue(
+                        database,
+                        enabled_sources,
+                        statuses,
+                        Path(args.output) / 'private',
+                        run_id,
+                        generated_at=manifest['generated_at'],
+                    )
+                diagnostics['private_catalogue'] = {
+                    'playlist_count': private_catalogue['playlistCount'],
+                    'channel_count': private_catalogue['channelCount'],
+                }
+            except Exception as error:
+                diagnostics['private_catalogue_error'] = type(error).__name__
         if args.publish:
             with progress.phase('publish'):
                 manifest_key = store.publish_release(manifest, run_id, args.output)
@@ -285,6 +306,24 @@ def run_refresh(args):
             diagnostics['previous_pointer'] = rotation['previous']
             diagnostics['archived_pointer'] = rotation['archived']
             diagnostics['cleanup_errors'] = rotation['cleanup_errors']
+            if private_catalogue is not None:
+                try:
+                    from teclosync import private_publish
+
+                    private_prefix = private_publish.resolve_prefix(
+                        os.environ.get('TECLOSYNC_PRIVATE_PREFIX'),
+                        store.prefix,
+                    )
+                    with progress.phase('private_publish'):
+                        diagnostics['private_publish'] = private_publish.publish_private_release(
+                            store.client,
+                            store.bucket,
+                            private_prefix,
+                            private_catalogue,
+                            Path(args.output) / 'private',
+                        )
+                except Exception as error:
+                    diagnostics['private_publish_error'] = type(error).__name__
         diagnostics['completed_at'] = datetime.now(timezone.utc).isoformat()
         persist_diagnostics(diagnostics_path, diagnostics, store, run_id)
         print(json.dumps({
