@@ -126,10 +126,20 @@ class StreamingBuildTests(unittest.TestCase):
             self.assertEqual(len(_read_jsonl_zst(Path(directory) / 'dist' / 'tv-catalog.jsonl.zst')), 5)
 
     def test_one_failing_close_does_not_leave_other_writers_open(self):
+        real_m3u_close = build.LazyM3UWriter.close
         real_jsonl_close = build.JsonlZstWriter.close
+        failed_once = False
+
+        def close_then_fail_once(writer):
+            nonlocal failed_once
+            real_m3u_close(writer)
+            if not failed_once:
+                failed_once = True
+                raise OSError('disk_full')
+
         with tempfile.TemporaryDirectory() as directory:
             with mock.patch.object(
-                build.LazyM3UWriter, 'close', autospec=True, side_effect=OSError('disk_full'),
+                build.LazyM3UWriter, 'close', autospec=True, side_effect=close_then_fail_once,
             ), mock.patch.object(
                 build.JsonlZstWriter, 'close', autospec=True, side_effect=real_jsonl_close,
             ) as jsonl_close:
