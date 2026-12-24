@@ -188,10 +188,9 @@ class RefreshTests(unittest.TestCase):
             )
 
         self.assertEqual(result['status'], 'failed')
-        self.assertEqual(
-            result['reason'],
-            'ValueError: EXTINF without following stream URL',
-        )
+        self.assertEqual(result['reason'], 'm3u_no_valid_entries')
+        self.assertEqual(result['malformed_entry_count'], 1)
+        self.assertIn('extinf_without_url=1', result['reason_detail'])
         database.fail_source_run.assert_called_once_with('test-source', 'run-1')
 
     def test_sqlite_error_contains_constraint_detail(self):

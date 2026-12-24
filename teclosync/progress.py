@@ -56,6 +56,7 @@ def log_source(result, elapsed_s):
         source_records=result.get('source_record_count', 0),
         duplicates=result.get('duplicate_count', 0),
         rejected=result.get('rejected_stream_count', 0),
+        malformed_entries=result.get('malformed_entry_count') or None,
         reason=safe_token(reason) if reason else None,
     )
 

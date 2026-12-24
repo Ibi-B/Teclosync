@@ -7,7 +7,7 @@ import aiohttp
 
 from teclosync import progress
 from teclosync.normalizers.m3u import is_usable_stream_url, normalize_m3u_entry
-from teclosync.parsers.m3u import parse_m3u
+from teclosync.parsers.m3u import malformed_total, new_stats, parse_m3u
 
 MAX_CONCURRENT_SOURCES = 3
 MAX_REDIRECTS = 5
@@ -16,6 +16,8 @@ HEARTBEAT_SECONDS = 60
 # Upper bound on the wall-clock time one source may hold a concurrency slot,
 # across all attempts. A source whose own timeout_seconds is larger keeps it.
 MAX_SOURCE_SECONDS = 90
+# A feed is failed when more than this share of its entries are malformed.
+MAX_MALFORMED_RATIO = 0.10
 
 
 class SourceRefreshError(Exception):
@@ -25,12 +27,16 @@ class SourceRefreshError(Exception):
         reason,
         source_record_count=0,
         duplicate_count=0,
+        malformed_count=0,
+        detail=None,
     ):
         super().__init__(f'{source_id}: {reason}')
         self.source_id = source_id
         self.reason = reason
         self.source_record_count = source_record_count
         self.duplicate_count = duplicate_count
+        self.malformed_count = malformed_count
+        self.detail = detail
 
 
 def _now():
@@ -78,7 +84,8 @@ def ingest_m3u(source, source_url, text, retrieved_at, diagnostics=None):
     records = []
     rejected = []
     rejected_count = 0
-    for entry in parse_m3u(text.splitlines(), source['id']):
+    parse_stats = new_stats()
+    for entry in parse_m3u(text.splitlines(), source['id'], parse_stats):
         record = normalize_m3u_entry(entry, source, source_url, retrieved_at)
         if not is_usable_stream_url(record['stream_url']):
             rejected_count += 1
@@ -94,6 +101,10 @@ def ingest_m3u(source, source_url, text, retrieved_at, diagnostics=None):
     if diagnostics is not None:
         diagnostics['rejected_stream_count'] = rejected_count
         diagnostics['rejected_stream_examples'] = rejected
+        diagnostics['parsed_entry_count'] = parse_stats['parsed_entries']
+        diagnostics['malformed_entry_count'] = malformed_total(parse_stats)
+        diagnostics['extinf_without_url_count'] = parse_stats['extinf_without_url']
+        diagnostics['url_without_extinf_count'] = parse_stats['url_without_extinf']
     return records
 
 
@@ -113,6 +124,22 @@ async def refresh_source(session, database, source, run_id, started_at):
         text = await fetch_text(session, source)
         ingest_diagnostics = {}
         records = ingest_m3u(source, source['url'], text, run_id, diagnostics=ingest_diagnostics)
+        malformed = ingest_diagnostics.get('malformed_entry_count', 0)
+        parsed = ingest_diagnostics.get('parsed_entry_count', 0)
+        if malformed:
+            malformed_ratio = malformed / (parsed + malformed)
+            if parsed == 0 or malformed_ratio > MAX_MALFORMED_RATIO:
+                raise SourceRefreshError(
+                    source['id'],
+                    'm3u_no_valid_entries' if parsed == 0 else 'm3u_malformed_ratio_exceeded',
+                    source_record_count=parsed,
+                    malformed_count=malformed,
+                    detail=(
+                        f'parsed={parsed} '
+                        f'extinf_without_url={ingest_diagnostics["extinf_without_url_count"]} '
+                        f'url_without_extinf={ingest_diagnostics["url_without_extinf_count"]}'
+                    ),
+                )
         summary = database.summarize_source_channels(source['id'], records)
         if summary['record_count'] < source['min_records']:
             database.record_source_duplicates(source['id'], run_id, records)
@@ -121,6 +148,7 @@ async def refresh_source(session, database, source, run_id, started_at):
                 f'record_count_{summary["record_count"]}_below_minimum_{source["min_records"]}',
                 source_record_count=summary['source_record_count'],
                 duplicate_count=summary['duplicate_count'],
+                malformed_count=malformed,
             )
         stored_summary = database.replace_source_channels(
             source['id'],
@@ -129,7 +157,7 @@ async def refresh_source(session, database, source, run_id, started_at):
         )
         if not isinstance(stored_summary, dict):
             stored_summary = summary
-        return {
+        healthy = {
             'source_id': source['id'],
             'status': 'healthy',
             'record_count': stored_summary.get('record_count', summary['record_count']),
@@ -144,9 +172,12 @@ async def refresh_source(session, database, source, run_id, started_at):
             'rejected_stream_count': ingest_diagnostics.get('rejected_stream_count', 0),
             'rejected_stream_examples': ingest_diagnostics.get('rejected_stream_examples', []),
         }
+        if malformed:
+            healthy['malformed_entry_count'] = malformed
+        return healthy
     except SourceRefreshError as error:
         database.fail_source_run(source['id'], run_id)
-        return {
+        failure = {
             'source_id': source['id'],
             'status': 'failed',
             'reason': error.reason,
@@ -154,6 +185,11 @@ async def refresh_source(session, database, source, run_id, started_at):
             'source_record_count': error.source_record_count,
             'duplicate_count': error.duplicate_count,
         }
+        if error.malformed_count:
+            failure['malformed_entry_count'] = error.malformed_count
+        if error.detail:
+            failure['reason_detail'] = error.detail
+        return failure
     except Exception as error:
         database.fail_source_run(source['id'], run_id)
         return {
