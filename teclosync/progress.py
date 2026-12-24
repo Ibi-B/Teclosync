@@ -33,6 +33,18 @@ def log(event, **fields):
     print(' '.join(parts), file=sys.stderr, flush=True)
 
 
+def peak_rss_mb():
+    """Peak resident memory of this process in MB, or None where unsupported."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == 'darwin':
+        peak /= 1024
+    return peak / 1024
+
+
 def log_source(result, elapsed_s):
     reason = result.get('reason')
     log(
