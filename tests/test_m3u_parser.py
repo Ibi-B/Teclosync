@@ -41,9 +41,11 @@ https://example.org/stream
         self.assertEqual(entries[0].content_hash, entries[1].content_hash)
         self.assertNotEqual(entries[0].content_hash, entries[2].content_hash)
 
-    def test_url_without_extinf_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'Stream URL without preceding EXTINF'):
-            list(parse_m3u(['https://example.org/stream'], 'test-source'))
+    def test_url_without_extinf_is_skipped_and_counted(self):
+        stats = {}
+        entries = list(parse_m3u(['https://example.org/stream'], 'test-source', stats))
+        self.assertEqual(entries, [])
+        self.assertEqual(stats['url_without_extinf'], 1)
 
 
 if __name__ == '__main__':
