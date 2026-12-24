@@ -40,11 +40,16 @@ def persist_diagnostics(path, payload, store, run_id):
         write_diagnostics(path, payload)
 
 
-def source_freshness(database, sources, refresh_result):
+def source_freshness(database, sources, refresh_result, retained_ids=frozenset()):
     results = {item['source_id']: item for item in refresh_result['sources']}
     statuses = []
     for source in sources:
-        result = results.get(source['id'], {'status': 'missing', 'reason': 'missing_result'})
+        result = results.get(source['id'])
+        if result is None:
+            if source['id'] in retained_ids:
+                result = {'status': 'not_refreshed', 'reason': None}
+            else:
+                result = {'status': 'missing', 'reason': 'missing_result'}
         count = database.source_channel_count(source['id'])
         if result['status'] == 'healthy':
             data_state = 'fresh'
@@ -67,33 +72,59 @@ def source_freshness(database, sources, refresh_result):
     return statuses
 
 
-def add_health_sources(enabled_sources):
-    """Opt-in bridge: append ledger-active health URLs as refresh sources.
+def load_bridge_candidates():
+    """Opt-in bridge, step 1: every eligible ledger-active health URL as a candidate source.
 
-    Returns (bridged source IDs, counts-only info). Never records URLs or messages.
-    The number of bridged sources is capped by TECLOSYNC_HEALTH_BRIDGE_LIMIT
-    (unset or empty means no limit beyond the bridge maximum).
+    Returns (candidates, batch size, counts-only info). Never records URLs or messages.
+    TECLOSYNC_HEALTH_BRIDGE_LIMIT is the number of lists refreshed per run (default 10).
+    TECLOSYNC_ALLOW_CREDENTIAL_SOURCES=1 accepts list URLs that carry user:pass@ userinfo.
     """
-    ids = set()
     info = {'enabled': True}
     try:
-        from teclosync.health.bridge import load_health_sources, resolve_limit
+        from teclosync.health.bridge import allow_credentials, load_eligible_sources, resolve_limit
         from teclosync.health.r2 import HealthStore
 
-        limit = resolve_limit(os.environ.get('TECLOSYNC_HEALTH_BRIDGE_LIMIT'))
-        bridged, stats = load_health_sources(HealthStore.from_env(), limit=limit)
-        known = {source['id'] for source in enabled_sources}
-        for source in bridged:
-            if source['id'] not in known:
-                enabled_sources.append(source)
-                known.add(source['id'])
-                ids.add(source['id'])
+        size = resolve_limit(os.environ.get('TECLOSYNC_HEALTH_BRIDGE_LIMIT'))
+        allow = allow_credentials(os.environ.get('TECLOSYNC_ALLOW_CREDENTIAL_SOURCES'))
+        candidates, stats = load_eligible_sources(HealthStore.from_env(), allow_userinfo=allow)
         info.update(stats)
-        info['limit'] = limit
-        info['added'] = len(ids)
+        info['limit'] = size
+        info['allowCredentials'] = int(allow)
+        return candidates, size, info
     except Exception as error:
         info['error'] = type(error).__name__
-    return ids, info
+        return [], 0, info
+
+
+def apply_bridge_rotation(enabled_sources, candidates, size, database_path):
+    """Opt-in bridge, step 2: refresh the least recently attempted batch and keep loaded sources.
+
+    Appends the batch plus every candidate that already holds channels to enabled_sources.
+    Returns (bridge source IDs, retained-only source IDs, counts-only info).
+    """
+    try:
+        from teclosync.health.bridge import read_rotation_state, select_batch
+
+        last_attempt, loaded = read_rotation_state(database_path)
+        known = {source['id'] for source in enabled_sources}
+        pool = [source for source in candidates if source['id'] not in known]
+        batch = select_batch(pool, last_attempt, size)
+        batch_ids = {source['id'] for source in batch}
+        retained = [
+            source for source in pool
+            if source['id'] not in batch_ids and source['id'] in loaded
+        ]
+        enabled_sources.extend(batch)
+        enabled_sources.extend(retained)
+        retained_ids = {source['id'] for source in retained}
+        counts = {
+            'selected': len(batch),
+            'retained': len(retained),
+            'waiting': len(pool) - len(batch) - len(retained),
+        }
+        return batch_ids | retained_ids, retained_ids, counts
+    except Exception as error:
+        return set(), set(), {'error': type(error).__name__}
 
 
 def scrub_bridge_results(refresh_result, bridge_ids):
@@ -115,17 +146,10 @@ def run_refresh(args):
     sources = load_sources(args.config)
     enabled_sources = [source for source in sources if source.get('enabled', False)]
     bridge_ids, bridge_info = set(), None
+    bridge_candidates, bridge_batch_size = [], 0
     if os.environ.get('TECLOSYNC_HEALTH_BRIDGE') == '1':
         with progress.phase('bridge_load'):
-            bridge_ids, bridge_info = add_health_sources(enabled_sources)
-        progress.log(
-            'bridge',
-            **{
-                key: value
-                for key, value in bridge_info.items()
-                if isinstance(value, (int, str))
-            },
-        )
+            bridge_candidates, bridge_batch_size, bridge_info = load_bridge_candidates()
     store = None
     current_pointer = None
     restored = False
@@ -172,11 +196,32 @@ def run_refresh(args):
             return 1
 
     database = StagingDatabase(args.database)
+    retained_ids = set()
+    if bridge_info is not None:
+        bridge_ids, retained_ids, rotation_counts = apply_bridge_rotation(
+            enabled_sources,
+            bridge_candidates,
+            bridge_batch_size,
+            args.database,
+        )
+        bridge_info.update(rotation_counts)
+        progress.log(
+            'bridge',
+            **{
+                key: value
+                for key, value in bridge_info.items()
+                if isinstance(value, (int, str))
+            },
+        )
+    refresh_targets = [
+        source for source in enabled_sources if source['id'] not in retained_ids
+    ]
     for source in enabled_sources:
         database.register_source(source)
+    for source in refresh_targets:
         database.begin_source_run(source['id'], run_id, started_at.isoformat())
-    with progress.phase('refresh', sources=len(enabled_sources)):
-        refresh_result = asyncio.run(refresh_sources(database, enabled_sources, run_id))
+    with progress.phase('refresh', sources=len(refresh_targets)):
+        refresh_result = asyncio.run(refresh_sources(database, refresh_targets, run_id))
     scrub_bridge_results(refresh_result, bridge_ids)
     diagnostics = {
         'run_id': run_id,
@@ -190,11 +235,16 @@ def run_refresh(args):
         diagnostics['health_bridge'] = bridge_info
     try:
         with progress.phase('validate'):
-            validation_report = validate_refresh(database, enabled_sources, refresh_result)
+            validation_report = validate_refresh(database, refresh_targets, refresh_result)
         diagnostics['validation'] = validation_report
         if not validation_report['publication_allowed']:
             raise ValidationError('publication_not_allowed')
-        statuses = source_freshness(database, enabled_sources, refresh_result)
+        statuses = source_freshness(
+            database,
+            enabled_sources,
+            refresh_result,
+            retained_ids=retained_ids,
+        )
         diagnostics['source_freshness'] = statuses
         with progress.phase('build'):
             manifest = build_artifacts(database, args.output, run_id, source_status=statuses)
@@ -267,7 +317,7 @@ def main():
     try:
         sources = load_sources(args.config)
     except (ValueError, OSError) as error:
-        parser.exit(1, f'Configuration error: {error}\\n')
+        parser.exit(1, f'Configuration error: {error}\n')
     if args.command == 'list-sources':
         print(json.dumps(sources, indent=2, ensure_ascii=False))
     else:
