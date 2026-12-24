@@ -7,11 +7,14 @@ safe or authorized for redistribution.
 import ipaddress
 import json
 import re
+import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from teclosync.build import write_m3u
+from teclosync import progress
+from teclosync.build import LazyM3UWriter
 
 
 _PUBLIC_STREAM_SCHEMES = {
@@ -130,38 +133,55 @@ def write_public_catalogue(database, sources, source_status, output_dir, run_id,
     release_playlists_dir = output / 'releases' / run_id / 'playlists'
     release_playlists_dir.mkdir(parents=True, exist_ok=True)
 
-    records_by_source = {}
-    for record in database.iter_channels():
-        records_by_source.setdefault(record['source_id'], []).append(record)
-
     status_by_source = {
         row.get('source_id'): row
         for row in source_status
         if isinstance(row, dict) and row.get('source_id')
     }
+    wanted = {
+        source.get('id') for source in sources if _valid_path_component(source.get('id'))
+    }
+
+    writers = {}
+    scanned = 0
+    started = time.perf_counter()
+    current_id = None
+    # iter_channels() is ordered by source_id, so each playlist is written as a
+    # contiguous run and only one file is open at a time. ExitStack guarantees
+    # every writer is closed if the pass fails midway.
+    with ExitStack() as stack:
+        for row in database.iter_channels():
+            scanned += 1
+            source_id = row['source_id']
+            if source_id != current_id:
+                if current_id in writers:
+                    writers[current_id].close()
+                current_id = source_id
+            if source_id not in wanted or not _is_public_stream(row):
+                continue
+            writer = writers.get(source_id)
+            if writer is None:
+                writer = writers[source_id] = stack.enter_context(
+                    LazyM3UWriter(release_playlists_dir / f'{source_id}.m3u8')
+                )
+            writer.write(_sanitize_public_record(row))
 
     playlists = []
     for source in sources:
         source_id = source.get('id')
         if not _valid_path_component(source_id):
             continue
-        safe_records = [
-            _sanitize_public_record(row)
-            for row in records_by_source.get(source_id, [])
-            if _is_public_stream(row)
-        ]
-        if not safe_records:
+        writer = writers.get(source_id)
+        if writer is None or not writer.count:
             continue
-
         filename = f'{source_id}.m3u8'
-        write_m3u(release_playlists_dir / filename, safe_records)
         status = status_by_source.get(source_id, {})
         playlists.append({
             'id': source_id,
             'name': source.get('name') or source_id,
             'category': source.get('category') or 'other',
             'region': source.get('region') or '',
-            'channelCount': len(safe_records),
+            'channelCount': writer.count,
             'status': status.get('status') or 'unknown',
             'dataState': status.get('data_state') or 'unknown',
             'path': f'releases/{run_id}/playlists/{filename}',
@@ -201,5 +221,13 @@ def write_public_catalogue(database, sources, source_status, output_dir, run_id,
     (output / 'catalogue.json').write_text(
         json.dumps(catalogue, indent=2, ensure_ascii=False) + '\n',
         encoding='utf-8',
+    )
+    progress.log(
+        'public_export_stats',
+        scanned=scanned,
+        playlists=len(playlists),
+        channels=catalogue['channelCount'],
+        elapsed_s=time.perf_counter() - started,
+        peak_rss_mb=progress.peak_rss_mb(),
     )
     return catalogue
