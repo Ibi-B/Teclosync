@@ -256,7 +256,7 @@ class SnapshotStore:
                     temporary_path.unlink()
             return True
 
-    def upload_state_database(self, local_path, run_id=None, relative_prefix='releases'):
+    def upload_state_database(self, local_path, run_id=None, relative_prefix='releases', return_digest=False):
         with self.step('upload_state'):
             path = Path(local_path)
             expected = self._hash_file(path)
@@ -270,7 +270,7 @@ class SnapshotStore:
             actual, _ = self._stream_object(key)
             if actual != expected:
                 raise ExternalStateError('state_database_remote_hash_mismatch')
-            return key, actual
+            return (key, actual) if return_digest else key
 
     def upload_verified(self, local_path, relative_key, expected_sha256):
         actual = self._hash_file(local_path)
