@@ -68,7 +68,7 @@ class ExternalStateTests(unittest.TestCase):
             self.assertEqual(raw_digest, hashlib.sha256(content).hexdigest())
             self.assertEqual(object_digest, hashlib.sha256(uploaded['bytes']).hexdigest())
             self.assertEqual(compression, 'zstd')
-            self.assertEqual(zstd.ZstdDecompressor().decompress(uploaded['bytes']), content)
+            self.assertEqual(zstd.ZstdDecompressor().stream_reader(io.BytesIO(uploaded['bytes'])).read(), content)
             self.assertEqual(uploaded['key'], key)
             self.assertEqual(
                 uploaded['args'],
