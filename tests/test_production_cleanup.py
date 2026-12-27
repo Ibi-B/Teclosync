@@ -1,5 +1,7 @@
 import io
 import unittest
+
+import zstandard as zstd
 from unittest.mock import MagicMock
 
 from scripts.cleanup_production_r2 import (
@@ -7,6 +9,7 @@ from scripts.cleanup_production_r2 import (
     sha256,
     validate_legacy_pointer_reference,
     verify_staging_copy,
+    verify_retained_release,
 )
 
 
@@ -38,6 +41,50 @@ class ProductionCleanupTests(unittest.TestCase):
 
         store.get_object.side_effect = get_object
         return store
+
+    def test_compressed_retained_release_and_staging_copy_are_verified(self):
+        base = "telclosync/state"
+        raw_state = b"compressed-retained-database" * 100
+        compressed_state = zstd.ZstdCompressor(level=3).compress(raw_state)
+        artifact = b"#EXTM3U\\n"
+        manifest = __import__("json").dumps({
+            "run_id": "compressed-run",
+            "artifacts": [{
+                "path": "live.m3u8",
+                "sha256": sha256(artifact),
+                "bytes": len(artifact),
+            }],
+        }).encode()
+        prefix = f"{base}/current/compressed-run/"
+        state_key = prefix + "teclo-sync.db.zst"
+        pointer = {
+            "run_id": "compressed-run",
+            "manifest_key": prefix + "manifest.json",
+            "state_key": state_key,
+            "state_sha256": sha256(raw_state),
+            "state_object_sha256": sha256(compressed_state),
+            "state_compression": "zstd",
+        }
+        objects = {
+            pointer["manifest_key"]: manifest,
+            state_key: compressed_state,
+            prefix + "live.m3u8": artifact,
+        }
+        s3 = self.make_s3(objects)
+
+        retained = verify_retained_release(s3, "bucket", base, "current", pointer)
+
+        self.assertEqual(retained["objects"]["teclo-sync.db"], raw_state)
+        self.assertEqual(retained["objects"]["teclo-sync.db.zst"], compressed_state)
+        staging = {
+            "manifest.json": manifest,
+            "teclo-sync.db.zst": compressed_state,
+            "live.m3u8": artifact,
+        }
+        self.assertEqual(
+            verify_staging_copy("compressed-run", staging, retained),
+            len(manifest) + len(compressed_state) + len(artifact),
+        )
 
     def test_legacy_pointer_without_state_key_uses_verified_legacy_database(self):
         s3 = self.make_s3({
