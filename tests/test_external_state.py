@@ -50,7 +50,7 @@ class ExternalStateTests(unittest.TestCase):
             store = self.store()
             store.client.get_object.return_value = {'Body': io.BytesIO(content)}
 
-            key, digest = store.upload_state_database(path, run_id='run-123')
+            key, digest = store.upload_state_database(path, run_id='run-123', return_digest=True)
 
             self.assertEqual(digest, hashlib.sha256(content).hexdigest())
             self.assertEqual(
