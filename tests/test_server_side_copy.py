@@ -341,6 +341,7 @@ class StreamingTests(unittest.TestCase):
                 store.download_state_database(
                     path,
                     key='telclosync/state/releases/run-1/teclo-sync.db',
+                    expected_sha256=_sha(b'missing'),
                 )
 
             self.assertEqual(list(Path(directory).iterdir()), [])
@@ -384,7 +385,7 @@ class StreamingTests(unittest.TestCase):
             path = Path(directory) / 'state.db'
             tracemalloc.start()
             try:
-                store.download_state_database(path, key=key)
+                store.download_state_database(path, key=key, expected_sha256=_sha(payload))
                 _, peak = tracemalloc.get_traced_memory()
             finally:
                 tracemalloc.stop()
