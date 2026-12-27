@@ -295,7 +295,7 @@ def run_refresh(args):
         if args.publish:
             with progress.phase('publish'):
                 manifest_key = store.publish_release(manifest, run_id, args.output)
-                state_key, state_sha256 = store.upload_state_database(args.database, run_id=run_id)
+                state_key, state_sha256 = store.upload_state_database(args.database, run_id=run_id, return_digest=True)
                 new_release_pointer = {
                     'run_id': run_id,
                     'manifest_key': manifest_key,
