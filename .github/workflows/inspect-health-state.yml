@@ -1,0 +1,65 @@
+name: Audit Teclosync health bridge state
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch, tag or SHA containing the audit code
+        required: true
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teclosync-r2-production
+  cancel-in-progress: false
+
+jobs:
+  audit-health-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out audit implementation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compile Teclosync and audit code
+        run: python -m compileall -q teclosync scripts
+
+      - name: Audit health bridge state (read-only, counts only)
+        env:
+          PYTHONPATH: .
+          TECLOSYNC_S3_BUCKET: ${{ vars.TECLOSYNC_S3_BUCKET }}
+          TECLOSYNC_S3_ENDPOINT: ${{ vars.TECLOSYNC_S3_ENDPOINT }}
+          TECLOSYNC_S3_REGION: ${{ vars.TECLOSYNC_S3_REGION }}
+          TECLOSYNC_S3_PREFIX: ${{ vars.TECLOSYNC_S3_PREFIX }}
+          TECLOSYNC_HEALTH_PREFIX: ${{ vars.TECLOSYNC_HEALTH_PREFIX }}
+          TECLOSYNC_HEALTH_BRIDGE: ${{ vars.TECLOSYNC_HEALTH_BRIDGE }}
+          TECLOSYNC_HEALTH_BRIDGE_LIMIT: ${{ vars.TECLOSYNC_HEALTH_BRIDGE_LIMIT }}
+          TECLOSYNC_ALLOW_CREDENTIAL_SOURCES: ${{ vars.TECLOSYNC_ALLOW_CREDENTIAL_SOURCES }}
+          TECLOSYNC_S3_ACCESS_KEY_ID: ${{ secrets.TECLOSYNC_S3_ACCESS_KEY_ID }}
+          TECLOSYNC_S3_SECRET_ACCESS_KEY: ${{ secrets.TECLOSYNC_S3_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python scripts/inspect_health_state.py
+
+      - name: Upload health state audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: teclosync-health-state-audit
+          path: state/diagnostics/health-state-audit.json
+          if-no-files-found: warn
+          retention-days: 14
