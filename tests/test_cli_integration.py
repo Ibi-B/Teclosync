@@ -120,8 +120,10 @@ class CliIntegrationTest(unittest.TestCase):
                     'telclosync/state/releases/20260101T000000Z/manifest.json'
                 )
                 store.upload_state_database.return_value = (
-                    'telclosync/state/releases/20260101T000000Z/teclo-sync.db',
+                    'telclosync/state/releases/20260101T000000Z/teclo-sync.db.zst',
                     'c' * 64,
+                    'd' * 64,
+                    'zstd',
                 )
                 status = run_refresh(args)
 
@@ -160,6 +162,8 @@ class CliIntegrationTest(unittest.TestCase):
                 str(database_path),
                 key=old_pointer['state_key'],
                 expected_sha256='a' * 64,
+                expected_object_sha256=None,
+                compression=None,
             )
             self.assertEqual(payload['diagnostics_object_key'], 'telclosync/diagnostics/refresh-test.json')
             store.upload_diagnostic.assert_called()
@@ -167,8 +171,10 @@ class CliIntegrationTest(unittest.TestCase):
             new_pointer = rotator_class.return_value.promote.call_args.args[0]
             self.assertEqual(new_pointer['run_id'], payload['run_id'])
             self.assertEqual(new_pointer['manifest_key'], 'telclosync/state/releases/20260101T000000Z/manifest.json')
-            self.assertEqual(new_pointer['state_key'], 'telclosync/state/releases/20260101T000000Z/teclo-sync.db')
-            self.assertEqual(len(new_pointer['state_sha256']), 64)
+            self.assertEqual(new_pointer['state_key'], 'telclosync/state/releases/20260101T000000Z/teclo-sync.db.zst')
+            self.assertEqual(new_pointer['state_sha256'], 'c' * 64)
+            self.assertEqual(new_pointer['state_object_sha256'], 'd' * 64)
+            self.assertEqual(new_pointer['state_compression'], 'zstd')
 
     def test_validation_failure_blocks_publication(self):
         with tempfile.TemporaryDirectory() as directory:

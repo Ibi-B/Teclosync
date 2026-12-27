@@ -175,10 +175,10 @@ class PublishTimingTests(unittest.TestCase):
 
             key = store.upload_state_database(path, run_id='run-1')
 
-        self.assertEqual(key, 'telclosync/state/releases/run-1/teclo-sync.db')
+        self.assertEqual(key, 'telclosync/state/releases/run-1/teclo-sync.db.zst')
         output = captured.getvalue()
         self.assertIn('publish_step step=upload_state', output)
-        self.assertIn('publish_op step=upload_state op=up object=state.db', output)
+        self.assertIn('publish_op step=upload_state op=up object=teclo-sync.db.zst', output)
 
     def test_publish_release_logs_upload_release_step(self):
         content = b'#EXTM3U\n'

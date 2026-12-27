@@ -84,16 +84,19 @@ def build_test_release(store, root, run_id, value):
             (run_id, value),
         )
         connection.commit()
-    state_key = store.upload_state_database(
+    state_key, state_sha256, state_object_sha256, state_compression = store.upload_state_database(
         database_path,
         run_id=run_id,
         relative_prefix='staging',
+        return_digest=True,
     )
     return {
         'run_id': run_id,
         'manifest_key': manifest_key,
         'state_key': state_key,
-        'state_sha256': sha256_file(database_path),
+        'state_sha256': state_sha256,
+        'state_object_sha256': state_object_sha256,
+        'state_compression': state_compression,
     }
 
 
@@ -137,6 +140,8 @@ def assert_release_is_readable(store, pointer, expected_value):
             restored,
             key=pointer['state_key'],
             expected_sha256=pointer['state_sha256'],
+            expected_object_sha256=pointer.get('state_object_sha256'),
+            compression=pointer.get('state_compression'),
         )
         with sqlite3.connect(restored) as connection:
             row = connection.execute(
@@ -153,7 +158,7 @@ def assert_copy_recorded_hash_metadata(store, pointer):
     release_prefix = pointer['manifest_key'].rsplit('/', 1)[0]
     expected = {}
     if pointer.get('state_key'):
-        expected[pointer['state_key']] = (pointer['state_sha256'], None)
+        expected[pointer['state_key']] = (pointer.get('state_object_sha256') or pointer['state_sha256'], None)
     for artifact in manifest['artifacts']:
         expected[f'{release_prefix}/{artifact["path"]}'] = (
             artifact['sha256'],

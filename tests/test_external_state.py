@@ -3,6 +3,8 @@ import io
 import json
 import tempfile
 import unittest
+
+import zstandard as zstd
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -46,22 +48,32 @@ class ExternalStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.db'
             content = b'sqlite-state-snapshot'
+            compressed = zstd.ZstdCompressor(level=6).compress(content)
             path.write_bytes(content)
             store = self.store()
-            store.client.get_object.return_value = {'Body': io.BytesIO(content)}
+            store.client.get_object.return_value = {'Body': io.BytesIO(compressed)}
+            uploaded = {}
+            def capture_upload(filename, bucket, key, ExtraArgs):
+                uploaded['bytes'] = Path(filename).read_bytes()
+                uploaded['key'] = key
+                uploaded['args'] = ExtraArgs
+            store.client.upload_file.side_effect = capture_upload
 
-            key, digest = store.upload_state_database(path, run_id='run-123', return_digest=True)
-
-            self.assertEqual(digest, hashlib.sha256(content).hexdigest())
-            self.assertEqual(
-                key,
-                'telclosync/state/releases/run-123/teclo-sync.db',
+            key, raw_digest, object_digest, compression = store.upload_state_database(
+                path,
+                run_id='run-123',
+                return_digest=True,
             )
-            store.client.upload_file.assert_called_once_with(
-                str(path),
-                'test-bucket',
-                key,
-                ExtraArgs={'Metadata': {'sha256': hashlib.sha256(content).hexdigest()}},
+
+            self.assertEqual(key, 'telclosync/state/releases/run-123/teclo-sync.db.zst')
+            self.assertEqual(raw_digest, hashlib.sha256(content).hexdigest())
+            self.assertEqual(object_digest, hashlib.sha256(compressed).hexdigest())
+            self.assertEqual(compression, 'zstd')
+            self.assertEqual(uploaded['bytes'], compressed)
+            self.assertEqual(uploaded['key'], key)
+            self.assertEqual(
+                uploaded['args'],
+                {'Metadata': {'sha256': hashlib.sha256(compressed).hexdigest()}},
             )
 
     def test_state_database_restore_uses_pointer_key(self):
@@ -120,6 +132,45 @@ class ExternalStateTests(unittest.TestCase):
                 'state_key': 'releases/run-1/teclo-sync.db',
                 'state_sha256': 'bad',
             })
+
+    def test_compressed_state_restore_verifies_object_and_database_hashes(self):
+        content = b'sqlite-state-snapshot' * 100
+        compressed = zstd.ZstdCompressor(level=6).compress(content)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'state.db'
+            store = self.store()
+            store.client.get_object.return_value = {'Body': io.BytesIO(compressed)}
+
+            restored = store.download_state_database(
+                path,
+                key='telclosync/state/releases/run-1/teclo-sync.db.zst',
+                expected_sha256=hashlib.sha256(content).hexdigest(),
+                expected_object_sha256=hashlib.sha256(compressed).hexdigest(),
+                compression='zstd',
+            )
+
+            self.assertTrue(restored)
+            self.assertEqual(path.read_bytes(), content)
+
+    def test_compressed_state_restore_rejects_corruption_without_replacing_existing_state(self):
+        content = b'known-good-state'
+        compressed = zstd.ZstdCompressor(level=6).compress(content)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'state.db'
+            path.write_bytes(b'old-local-state')
+            store = self.store()
+            store.client.get_object.return_value = {'Body': io.BytesIO(compressed)}
+
+            with self.assertRaisesRegex(ExternalStateError, 'state_snapshot_object_hash_mismatch'):
+                store.download_state_database(
+                    path,
+                    key='telclosync/state/releases/run-1/teclo-sync.db.zst',
+                    expected_sha256=hashlib.sha256(content).hexdigest(),
+                    expected_object_sha256='0' * 64,
+                    compression='zstd',
+                )
+
+            self.assertEqual(path.read_bytes(), b'old-local-state')
 
     def test_missing_pointer_key_does_not_restore_legacy_database(self):
         with tempfile.TemporaryDirectory() as directory:
