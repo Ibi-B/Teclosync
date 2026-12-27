@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 import boto3
+import zstandard
 from botocore.config import Config
 
 
@@ -68,6 +69,11 @@ def verify_retained_release(s3, bucket, base, slot, pointer):
     manifest_key = pointer.get("manifest_key")
     state_key = pointer.get("state_key")
     state_hash = pointer.get("state_sha256")
+    compression = pointer.get("state_compression")
+    object_hash = pointer.get("state_object_sha256")
+    if compression not in (None, "zstd"):
+        raise RuntimeError(f"{slot}_state_compression_unsupported")
+    state_name = "teclo-sync.db.zst" if compression == "zstd" else "teclo-sync.db"
     if not isinstance(run_id, str) or not run_id or "/" in run_id or "\\" in run_id:
         raise RuntimeError(f"{slot}_pointer_run_id_invalid")
     expected_prefix = f"{base}/{slot}/{run_id}/"
@@ -83,12 +89,14 @@ def verify_retained_release(s3, bucket, base, slot, pointer):
     if (
         not isinstance(state_key, str)
         or not state_key.startswith(expected_prefix)
-        or state_path.name != "teclo-sync.db"
+        or state_path.name != state_name
         or ".." in state_path.parts
     ):
         raise RuntimeError(f"{slot}_state_path_mismatch")
     if not isinstance(state_hash, str) or len(state_hash) != 64:
         raise RuntimeError(f"{slot}_state_hash_missing")
+    if compression == "zstd" and (not isinstance(object_hash, str) or len(object_hash) != 64):
+        raise RuntimeError(f"{slot}_state_object_hash_missing")
 
     manifest_payload = read_object(s3, bucket, manifest_key)
     try:
@@ -101,12 +109,25 @@ def verify_retained_release(s3, bucket, base, slot, pointer):
     if not isinstance(artifacts, list):
         raise RuntimeError(f"{slot}_manifest_artifacts_invalid")
 
+    state_object_payload = read_object(s3, bucket, state_key)
+    if object_hash and sha256(state_object_payload) != object_hash:
+        raise RuntimeError(f"{slot}_state_object_hash_mismatch")
+    if compression == "zstd":
+        try:
+            state_payload = zstandard.ZstdDecompressor().decompress(state_object_payload)
+        except zstandard.ZstdError as error:
+            raise RuntimeError(f"{slot}_state_decompression_failed") from error
+    else:
+        state_payload = state_object_payload
+    if sha256(state_payload) != state_hash:
+        raise RuntimeError(f"{slot}_state_hash_mismatch")
+
     retained_objects = {
         "manifest.json": manifest_payload,
-        "teclo-sync.db": read_object(s3, bucket, state_key),
+        "teclo-sync.db": state_payload,
     }
-    if sha256(retained_objects["teclo-sync.db"]) != state_hash:
-        raise RuntimeError(f"{slot}_state_hash_mismatch")
+    if compression == "zstd":
+        retained_objects[state_name] = state_object_payload
 
     for artifact in artifacts:
         relative = safe_artifact_path(artifact.get("path"))
@@ -120,12 +141,18 @@ def verify_retained_release(s3, bucket, base, slot, pointer):
             raise RuntimeError(f"{slot}_artifact_size_mismatch:{relative}")
         retained_objects[relative] = payload
 
+    total_bytes = sum(
+        len(value) for name, value in retained_objects.items()
+        if name != "teclo-sync.db" or compression is None
+    )
     return {
         "run_id": run_id,
         "slot": slot,
         "pointer": pointer,
         "objects": retained_objects,
-        "total_bytes": sum(len(value) for value in retained_objects.values()),
+        "state_object_name": state_name,
+        "state_object_bytes": state_object_payload,
+        "total_bytes": total_bytes,
     }
 
 
