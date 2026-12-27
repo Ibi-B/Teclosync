@@ -200,6 +200,9 @@ def validate_legacy_pointer_reference(s3, bucket, base, key, pointer, retained, 
 
     state_key = pointer.get("state_key")
     used_legacy_state = not state_key
+    compression = pointer.get("state_compression")
+    if compression not in (None, "zstd"):
+        raise RuntimeError(f"legacy_pointer_state_compression_unsupported:{key}")
     if not state_key:
         state_key = f"{base}/state/teclo-sync.db"
         state_payload = legacy_state_payload
@@ -207,7 +210,19 @@ def validate_legacy_pointer_reference(s3, bucket, base, key, pointer, retained, 
         normalized_state_key = state_key.strip("/")
         if not normalized_state_key.startswith(base + "/"):
             normalized_state_key = f"{base}/{normalized_state_key}"
-        state_payload = read_object(s3, bucket, normalized_state_key)
+        object_payload = read_object(s3, bucket, normalized_state_key)
+        object_hash = pointer.get("state_object_sha256")
+        if object_hash and sha256(object_payload) != object_hash:
+            raise RuntimeError(f"legacy_pointer_state_object_hash_mismatch:{key}")
+        if compression == "zstd":
+            try:
+                state_payload = zstandard.ZstdDecompressor().stream_reader(
+                    io.BytesIO(object_payload)
+                ).read()
+            except zstandard.ZstdError as error:
+                raise RuntimeError(f"legacy_pointer_state_decompression_failed:{key}") from error
+        else:
+            state_payload = object_payload
         state_key = normalized_state_key
 
     if state_payload is None:
