@@ -71,10 +71,11 @@ def list_all(s3, bucket, prefix):
     return objects
 
 
-def source_and_catalogue_audit(db_bytes, catalogue_bytes, expected_run_id):
-    temp = REPORT.parent / "audit-staging.db"
+def source_and_catalogue_audit(db_bytes_or_path, catalogue_bytes, expected_run_id):
+    temp = Path(db_bytes_or_path) if isinstance(db_bytes_or_path, Path) else REPORT.parent / "audit-staging.db"
     temp.parent.mkdir(parents=True, exist_ok=True)
-    temp.write_bytes(db_bytes)
+    if not isinstance(db_bytes_or_path, Path):
+        temp.write_bytes(db_bytes_or_path)
     result = {}
     try:
         conn = sqlite3.connect(f"file:{temp.resolve()}?mode=ro", uri=True)
