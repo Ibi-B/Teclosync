@@ -183,6 +183,16 @@ def run_refresh(args):
                     args.database,
                     key=state_key,
                     expected_sha256=expected_state_sha256,
+                    expected_object_sha256=(
+                        current_pointer.get('state_object_sha256')
+                        if isinstance(current_pointer, dict)
+                        else None
+                    ),
+                    compression=(
+                        current_pointer.get('state_compression')
+                        if isinstance(current_pointer, dict)
+                        else None
+                    ),
                 )
         except Exception as error:
             diagnostics = {
@@ -295,12 +305,18 @@ def run_refresh(args):
         if args.publish:
             with progress.phase('publish'):
                 manifest_key = store.publish_release(manifest, run_id, args.output)
-                state_key, state_sha256 = store.upload_state_database(args.database, run_id=run_id, return_digest=True)
+                state_key, state_sha256, state_object_sha256, state_compression = store.upload_state_database(
+                    args.database,
+                    run_id=run_id,
+                    return_digest=True,
+                )
                 new_release_pointer = {
                     'run_id': run_id,
                     'manifest_key': manifest_key,
                     'state_key': state_key,
                     'state_sha256': state_sha256,
+                    'state_object_sha256': state_object_sha256,
+                    'state_compression': state_compression,
                 }
                 rotation = StateRotator(store).promote(new_release_pointer)
             diagnostics['publish_succeeded'] = True

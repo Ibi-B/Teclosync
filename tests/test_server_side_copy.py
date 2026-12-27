@@ -4,6 +4,8 @@ import json
 import tempfile
 import tracemalloc
 import unittest
+
+import zstandard as zstd
 from pathlib import Path
 
 from teclosync import external_state
@@ -140,6 +142,37 @@ class ServerSideCopyTests(unittest.TestCase):
         self.assertEqual(
             set(self.client.reads),
             {f'{self.prefix}/manifest.json', 'telclosync/state/archive/run-9/manifest.json'},
+        )
+
+    def test_compressed_state_snapshot_is_copied_with_object_digest_and_pointer_metadata(self):
+        import zstandard as zstd
+
+        raw_state = b'compressed-sqlite-state' * 100
+        compressed_state = zstd.ZstdCompressor(level=3).compress(raw_state)
+        prefix = f'{self.prefix}'
+        key = f'{prefix}/teclo-sync.db.zst'
+        self.client.objects.pop(f'{prefix}/teclo-sync.db')
+        self.client.metadata.pop(f'{prefix}/teclo-sync.db')
+        self.client.objects[key] = compressed_state
+        object_digest = _sha(compressed_state)
+        self.client.metadata[key] = {'sha256': object_digest}
+        pointer = {
+            **self.pointer,
+            'state_key': key,
+            'state_sha256': _sha(raw_state),
+            'state_object_sha256': object_digest,
+            'state_compression': 'zstd',
+        }
+
+        copied = self.store.copy_release(pointer, 'previous')
+
+        self.assertEqual(copied['state_key'], 'telclosync/state/previous/run-9/teclo-sync.db.zst')
+        self.assertEqual(copied['state_sha256'], _sha(raw_state))
+        self.assertEqual(copied['state_object_sha256'], object_digest)
+        self.assertEqual(copied['state_compression'], 'zstd')
+        self.assertEqual(
+            self.client.metadata[copied['state_key']],
+            {'sha256': object_digest},
         )
 
     def test_copies_record_the_expected_hash_as_metadata(self):
@@ -356,7 +389,9 @@ class StreamingTests(unittest.TestCase):
 
             key = store.upload_state_database(path, run_id='run-1')
 
-        self.assertEqual(client.metadata[key], {'sha256': _sha(content)})
+        compressed = zstd.ZstdCompressor(level=3).compress(content)
+        self.assertEqual(key, 'telclosync/state/releases/run-1/teclo-sync.db.zst')
+        self.assertEqual(client.metadata[key], {'sha256': _sha(compressed)})
         self.assertTrue(client.read_sizes)
         self.assertTrue(all(size == 1024 for size in client.read_sizes))
 

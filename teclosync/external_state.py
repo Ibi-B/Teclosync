@@ -2,11 +2,13 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import boto3
+import zstandard as zstd
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
@@ -59,6 +61,20 @@ class SnapshotStore:
         digest = pointer.get('state_sha256')
         if not isinstance(digest, str) or re.fullmatch(r'[0-9a-f]{64}', digest) is None:
             raise ExternalStateError('state_pointer_sha256_invalid')
+        compression = pointer.get('state_compression')
+        object_digest = pointer.get('state_object_sha256')
+        if compression not in (None, 'zstd'):
+            raise ExternalStateError('state_pointer_compression_unsupported')
+        if compression == 'zstd' and (
+            not isinstance(object_digest, str)
+            or re.fullmatch(r'[0-9a-f]{64}', object_digest) is None
+        ):
+            raise ExternalStateError('state_pointer_object_sha256_invalid')
+        if object_digest is not None and (
+            not isinstance(object_digest, str)
+            or re.fullmatch(r'[0-9a-f]{64}', object_digest) is None
+        ):
+            raise ExternalStateError('state_pointer_object_sha256_invalid')
         return digest
 
     _active_totals = None
@@ -150,7 +166,7 @@ class SnapshotStore:
         self._record('hash', Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
         return digest
 
-    def _upload_file(self, path, key, sha256):
+    def _upload_file(self, path, key, sha256, label=None):
         began = time.perf_counter()
         self.client.upload_file(
             str(path),
@@ -158,7 +174,7 @@ class SnapshotStore:
             key,
             ExtraArgs={'Metadata': {SHA256_METADATA_KEY: sha256}},
         )
-        self._record('up', Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
+        self._record('up', label or Path(path).name, Path(path).stat().st_size, time.perf_counter() - began)
 
     def _stream_object(self, key, sink=None):
         """Read one object in chunks and return (sha256, byte count).
@@ -221,24 +237,68 @@ class SnapshotStore:
             raise ExternalStateError(f'remote_hash_mismatch:{key}')
         return key
 
-    def download_state_database(self, local_path, key=None, expected_sha256=None):
+    def download_state_database(
+        self,
+        local_path,
+        key=None,
+        expected_sha256=None,
+        expected_object_sha256=None,
+        compression=None,
+    ):
         # A missing canonical pointer is not permission to restore an unrelated,
-        # potentially stale database from the legacy state/ prefix. Callers must
-        # provide a verified immutable snapshot key.
+        # potentially stale database from the legacy state/ prefix.
         if not key:
             return False
         if not isinstance(expected_sha256, str) or re.fullmatch(r'[0-9a-f]{64}', expected_sha256) is None:
             raise ExternalStateError('state_pointer_sha256_invalid')
+        if compression not in (None, 'zstd'):
+            raise ExternalStateError('state_pointer_compression_unsupported')
+        if compression == 'zstd' and (
+            not isinstance(expected_object_sha256, str)
+            or re.fullmatch(r'[0-9a-f]{64}', expected_object_sha256) is None
+        ):
+            raise ExternalStateError('state_pointer_object_sha256_invalid')
+        if expected_object_sha256 is not None and (
+            not isinstance(expected_object_sha256, str)
+            or re.fullmatch(r'[0-9a-f]{64}', expected_object_sha256) is None
+        ):
+            raise ExternalStateError('state_pointer_object_sha256_invalid')
+
         with self.step('restore'):
             prefix = f'{self.prefix}/' if self.prefix else ''
             object_key = key if not prefix or key.startswith(prefix) else self.object_key(key)
             path = Path(local_path)
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary_path = path.with_name(f'{path.name}.restore-tmp')
+            compressed_path = path.with_name(f'{path.name}.restore-object-tmp')
             try:
                 try:
-                    with open(temporary_path, 'wb') as sink:
-                        actual, _ = self._stream_object(object_key, sink)
+                    if compression == 'zstd':
+                        with open(compressed_path, 'wb') as sink:
+                            object_digest, _ = self._stream_object(object_key, sink)
+                        if object_digest != expected_object_sha256:
+                            raise ExternalStateError(
+                                f'state_snapshot_object_hash_mismatch:{object_key}'
+                            )
+                        raw_digest = hashlib.sha256()
+                        with open(compressed_path, 'rb') as source, open(temporary_path, 'wb') as sink:
+                            with zstd.ZstdDecompressor().stream_reader(source) as reader:
+                                while True:
+                                    chunk = reader.read(STREAM_CHUNK_BYTES)
+                                    if not chunk:
+                                        break
+                                    sink.write(chunk)
+                                    raw_digest.update(chunk)
+                        actual = raw_digest.hexdigest()
+                    else:
+                        with open(temporary_path, 'wb') as sink:
+                            actual, _ = self._stream_object(object_key, sink)
+                        # Legacy uncompressed objects use the content digest as
+                        # both the object and database digest.
+                        if expected_object_sha256 and expected_object_sha256 != actual:
+                            raise ExternalStateError(
+                                f'state_snapshot_object_hash_mismatch:{object_key}'
+                            )
                 except self.client.exceptions.ClientError as error:
                     if self._missing_key(error):
                         raise ExternalStateError(
@@ -254,23 +314,49 @@ class SnapshotStore:
             finally:
                 if temporary_path.exists():
                     temporary_path.unlink()
+                if compressed_path.exists():
+                    compressed_path.unlink()
             return True
 
     def upload_state_database(self, local_path, run_id=None, relative_prefix='releases', return_digest=False):
         with self.step('upload_state'):
             path = Path(local_path)
-            expected = self._hash_file(path)
             relative_key = (
-                f'{relative_prefix}/{run_id}/teclo-sync.db'
+                f'{relative_prefix}/{run_id}/teclo-sync.db.zst'
                 if run_id
-                else 'state/teclo-sync.db'
+                else 'state/teclo-sync.db.zst'
             )
             key = self.object_key(relative_key)
-            self._upload_file(path, key, expected)
-            actual, _ = self._stream_object(key)
-            if actual != expected:
-                raise ExternalStateError('state_database_remote_hash_mismatch')
-            return (key, actual) if return_digest else key
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    prefix='teclosync-state-',
+                    suffix='.db.zst',
+                    dir=path.parent,
+                    delete=False,
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                raw_digest = hashlib.sha256()
+                compressor = zstd.ZstdCompressor(level=3)
+                with open(path, 'rb') as source, open(temporary_path, 'wb') as compressed:
+                    with compressor.stream_writer(compressed, closefd=False) as writer:
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            raw_digest.update(chunk)
+                            writer.write(chunk)
+                object_digest = self._hash_file(temporary_path)
+                self._upload_file(temporary_path, key, object_digest, label='teclo-sync.db.zst')
+                actual, _ = self._stream_object(key)
+                if actual != object_digest:
+                    raise ExternalStateError('state_database_remote_hash_mismatch')
+                if return_digest:
+                    return key, raw_digest.hexdigest(), actual, 'zstd'
+                return key
+            finally:
+                if temporary_path is not None and temporary_path.exists():
+                    temporary_path.unlink()
 
     def upload_verified(self, local_path, relative_key, expected_sha256):
         actual = self._hash_file(local_path)
@@ -422,13 +508,14 @@ class SnapshotStore:
         state_sha256 = pointer.get('state_sha256')
         if not state_sha256:
             raise ExternalStateError('release_state_snapshot_hash_mismatch')
-        target_state_key = f'{target_prefix}/teclo-sync.db'
+        state_object_sha256 = pointer.get('state_object_sha256') or state_sha256
+        target_state_key = f'{target_prefix}/{Path(state_key).name}'
         self._server_side_copy(
             state_key,
             target_state_key,
-            state_sha256,
+            state_object_sha256,
             readback,
-            'teclo-sync.db',
+            Path(state_key).name,
             'release_state_snapshot_hash_mismatch',
         )
         target_manifest_key = f'{target_prefix}/manifest.json'
@@ -442,6 +529,8 @@ class SnapshotStore:
             'manifest_key': target_manifest_key,
             'state_key': target_state_key,
             'state_sha256': state_sha256,
+            **({'state_object_sha256': state_object_sha256} if pointer.get('state_object_sha256') else {}),
+            **({'state_compression': pointer['state_compression']} if pointer.get('state_compression') else {}),
         }
 
     def archive_release(self, pointer):
