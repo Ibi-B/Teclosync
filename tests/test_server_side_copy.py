@@ -389,9 +389,10 @@ class StreamingTests(unittest.TestCase):
 
             key = store.upload_state_database(path, run_id='run-1')
 
-        compressed = zstd.ZstdCompressor(level=3).compress(content)
+        compressed = client.objects[key]
         self.assertEqual(key, 'telclosync/state/releases/run-1/teclo-sync.db.zst')
         self.assertEqual(client.metadata[key], {'sha256': _sha(compressed)})
+        self.assertEqual(zstd.ZstdDecompressor().decompress(compressed), content)
         self.assertTrue(client.read_sizes)
         self.assertTrue(all(size == 1024 for size in client.read_sizes))
 
