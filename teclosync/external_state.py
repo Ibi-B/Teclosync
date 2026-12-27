@@ -273,38 +273,39 @@ class SnapshotStore:
             compressed_path = path.with_name(f'{path.name}.restore-object-tmp')
             try:
                 try:
-                    if compression == 'zstd':
-                        with open(compressed_path, 'wb') as sink:
-                            object_digest, _ = self._stream_object(object_key, sink)
-                        if object_digest != expected_object_sha256:
-                            raise ExternalStateError(
-                                f'state_snapshot_object_hash_mismatch:{object_key}'
-                            )
-                        raw_digest = hashlib.sha256()
-                        with open(compressed_path, 'rb') as source, open(temporary_path, 'wb') as sink:
-                            with zstd.ZstdDecompressor().stream_reader(source) as reader:
-                                while True:
-                                    chunk = reader.read(STREAM_CHUNK_BYTES)
-                                    if not chunk:
-                                        break
-                                    sink.write(chunk)
-                                    raw_digest.update(chunk)
-                        actual = raw_digest.hexdigest()
-                    else:
-                        with open(temporary_path, 'wb') as sink:
-                            actual, _ = self._stream_object(object_key, sink)
-                        # Legacy uncompressed objects use the content digest as
-                        # both the object and database digest.
-                        if expected_object_sha256 and expected_object_sha256 != actual:
-                            raise ExternalStateError(
-                                f'state_snapshot_object_hash_mismatch:{object_key}'
-                            )
+                    sink_path = compressed_path if compression == 'zstd' else temporary_path
+                    with open(sink_path, 'wb') as sink:
+                        object_digest, _ = self._stream_object(object_key, sink)
                 except self.client.exceptions.ClientError as error:
                     if self._missing_key(error):
                         raise ExternalStateError(
                             f'state_snapshot_missing:{object_key}'
                         ) from error
                     raise
+
+                if compression == 'zstd':
+                    if object_digest != expected_object_sha256:
+                        raise ExternalStateError(
+                            f'state_snapshot_object_hash_mismatch:{object_key}'
+                        )
+                    raw_digest = hashlib.sha256()
+                    with open(compressed_path, 'rb') as source, open(temporary_path, 'wb') as sink:
+                        with zstd.ZstdDecompressor().stream_reader(source) as reader:
+                            while True:
+                                chunk = reader.read(STREAM_CHUNK_BYTES)
+                                if not chunk:
+                                    break
+                                sink.write(chunk)
+                                raw_digest.update(chunk)
+                    actual = raw_digest.hexdigest()
+                else:
+                    actual = object_digest
+                    # Legacy uncompressed objects use the content digest as
+                    # both the object and database digest.
+                    if expected_object_sha256 and expected_object_sha256 != actual:
+                        raise ExternalStateError(
+                            f'state_snapshot_object_hash_mismatch:{object_key}'
+                        )
                 if actual != expected_sha256:
                     raise ExternalStateError(
                         f'state_snapshot_hash_mismatch:{object_key}:'
