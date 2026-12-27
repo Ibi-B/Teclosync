@@ -404,6 +404,50 @@ def inspect_lifecycle_rules(bucket):
     }
 
 
+def archive_pointer_report(archive_prefix, key, pointer, keys):
+    """Validate one archive pointer against the listed keys.
+
+    Full archives (state_key set) must reference a manifest and database inside
+    their own archive/<run_id>/ folder. Slim archives (archive.slim true) must
+    have no state_key and every retained artifact present in the same folder.
+    """
+    is_dict = isinstance(pointer, dict)
+    run_id = pointer.get("run_id") if is_dict else None
+    manifest_key = pointer.get("manifest_key") if is_dict else None
+    state_key = pointer.get("state_key") if is_dict else None
+    archive = pointer.get("archive") if is_dict else None
+    slim = isinstance(archive, dict) and archive.get("slim") is True
+    valid = False
+    if run_id and isinstance(manifest_key, str) and manifest_key in keys:
+        release_prefix = f"{archive_prefix}{run_id}/"
+        valid = (
+            key == f"{release_prefix}pointer.json"
+            and manifest_key == f"{release_prefix}manifest.json"
+        )
+        if valid and slim:
+            retained = archive.get("retained_artifacts")
+            valid = (
+                state_key is None
+                and isinstance(retained, list)
+                and bool(retained)
+                and all(
+                    isinstance(name, str)
+                    and name
+                    and "/" not in name
+                    and not name.startswith(".")
+                    and f"{release_prefix}{name}" in keys
+                    for name in retained
+                )
+            )
+        elif valid:
+            valid = (
+                isinstance(state_key, str)
+                and state_key == f"{release_prefix}teclo-sync.db"
+                and state_key in keys
+            )
+    return {"key": key, "run_id": run_id, "slim": slim, "references_valid_archive_objects": valid}
+
+
 def run():
     bucket = os.environ["TECLOSYNC_S3_BUCKET"]
     base = os.environ["TECLOSYNC_S3_PREFIX"].strip("/")
@@ -495,28 +539,13 @@ def run():
     archive_pointer_keys = [obj["Key"] for obj in archive_objects if obj["Key"].endswith("/pointer.json")]
     archive_pointers = []
     for key in archive_pointer_keys:
-        pointer = get_json(s3, bucket, key)
-        run_id = pointer.get("run_id") if isinstance(pointer, dict) else None
-        manifest_key = pointer.get("manifest_key") if isinstance(pointer, dict) else None
-        state_key = pointer.get("state_key") if isinstance(pointer, dict) else None
-        valid = bool(
-            run_id and manifest_key and state_key
-            and manifest_key.startswith(archive_prefix)
-            and state_key.startswith(archive_prefix)
-            and manifest_key in keys
-            and state_key in keys
+        archive_pointers.append(
+            archive_pointer_report(archive_prefix, key, get_json(s3, bucket, key), keys)
         )
-        if valid:
-            expected_release_prefix = f"{archive_prefix}{run_id}/"
-            valid = (
-                key == f"{expected_release_prefix}pointer.json"
-                and manifest_key == f"{expected_release_prefix}manifest.json"
-                and state_key == f"{expected_release_prefix}teclo-sync.db"
-            )
-        archive_pointers.append({"key": key, "run_id": run_id, "references_valid_archive_objects": valid})
     report["archive"] = {
         "object_count": len(archive_objects),
         "pointer_count": len(archive_pointer_keys),
+        "slim_pointer_count": sum(1 for item in archive_pointers if item["slim"]),
         "pointers": archive_pointers,
         "all_pointer_references_scoped_to_archive": all(item["references_valid_archive_objects"] for item in archive_pointers),
     }
