@@ -300,7 +300,7 @@ class ServerSideCopyTests(unittest.TestCase):
     def test_missing_state_hash_in_pointer_is_rejected(self):
         self.pointer.pop('state_sha256')
 
-        with self.assertRaisesRegex(ExternalStateError, 'release_state_snapshot_hash_mismatch'):
+        with self.assertRaisesRegex(ExternalStateError, 'state_pointer_sha256_invalid'):
             self.store.copy_release(self.pointer, 'archive')
 
     def test_large_objects_never_go_through_download_to_bytes(self):
