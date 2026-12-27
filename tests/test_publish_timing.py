@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -165,7 +166,7 @@ class PublishTimingTests(unittest.TestCase):
         self.assertNotIn('https://', output)
 
     def test_upload_state_database_logs_upload_state_step(self):
-        content = b'y' * (2 * 1024 * 1024)
+        content = os.urandom(2 * 1024 * 1024)
         client = MemoryObjectClient()
         store = _store(client)
         captured = self.capture()
