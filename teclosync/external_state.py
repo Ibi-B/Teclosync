@@ -477,6 +477,7 @@ class SnapshotStore:
         state_key = pointer.get('state_key')
         if not run_id or not manifest_key:
             raise ExternalStateError('release_pointer_incomplete')
+        self.validate_state_pointer(pointer)
 
         manifest_payload = self.download_to_bytes(manifest_key)
         try:
@@ -551,6 +552,8 @@ class SnapshotStore:
         manifest_key = pointer.get('manifest_key')
         if not run_id or not manifest_key:
             raise ExternalStateError('release_pointer_incomplete')
+
+        self.validate_state_pointer(pointer)
 
         manifest_payload = self.download_to_bytes(manifest_key)
         try:
