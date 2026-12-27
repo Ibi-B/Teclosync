@@ -107,7 +107,7 @@ class ExternalStateTests(unittest.TestCase):
         store.client.get_object.assert_not_called()
 
     def test_current_state_pointer_requires_all_fields_and_sha256(self):
-        with self.assertRaisesRegex(ExternalStateError, 'state_pointer_incomplete'):
+        with self.assertRaisesRegex(ExternalStateError, 'state_pointer_sha256_invalid'):
             SnapshotStore.validate_state_pointer({
                 'run_id': 'run-1',
                 'manifest_key': 'releases/run-1/manifest.json',
