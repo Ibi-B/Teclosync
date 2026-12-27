@@ -2,6 +2,7 @@
 """Safely remove only verified, unreferenced legacy R2 pointer and staging objects."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from collections import defaultdict
@@ -114,7 +115,7 @@ def verify_retained_release(s3, bucket, base, slot, pointer):
         raise RuntimeError(f"{slot}_state_object_hash_mismatch")
     if compression == "zstd":
         try:
-            state_payload = zstandard.ZstdDecompressor().decompress(state_object_payload)
+            state_payload = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(state_object_payload)).read()
         except zstandard.ZstdError as error:
             raise RuntimeError(f"{slot}_state_decompression_failed") from error
     else:
@@ -163,7 +164,8 @@ def verify_staging_copy(run_id, staging_objects, retained_release, legacy_state_
     manifest = json.loads(retained["manifest.json"])
     artifact_paths = {safe_artifact_path(item.get("path")) for item in manifest["artifacts"]}
     expected_without_db = {"manifest.json"} | artifact_paths
-    expected_with_db = expected_without_db | {"teclo-sync.db"}
+    state_object_name = retained_release.get("state_object_name", "teclo-sync.db")
+    expected_with_db = expected_without_db | {state_object_name}
     actual = set(staging_objects)
     if actual not in (expected_without_db, expected_with_db):
         missing = sorted(expected_without_db - actual)
@@ -171,7 +173,7 @@ def verify_staging_copy(run_id, staging_objects, retained_release, legacy_state_
         raise RuntimeError(
             f"staging_object_set_mismatch:{run_id}:missing={missing}:unexpected={unexpected}"
         )
-    if "teclo-sync.db" not in actual and legacy_state_payload != retained["teclo-sync.db"]:
+    if state_object_name not in actual and legacy_state_payload != retained["teclo-sync.db"]:
         raise RuntimeError(f"legacy_state_snapshot_not_verified_for_staging_release:{run_id}")
     for relative, payload in staging_objects.items():
         if relative not in retained or payload != retained[relative]:
