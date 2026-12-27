@@ -9,7 +9,7 @@ from pathlib import Path
 from teclosync import progress
 from teclosync.build import build_artifacts
 from teclosync.config import load_sources
-from teclosync.external_state import SnapshotStore, sha256_file
+from teclosync.external_state import SnapshotStore
 from teclosync.refresh import refresh_sources
 from teclosync.private_export import write_private_catalogue
 from teclosync.public_export import write_public_catalogue
@@ -167,6 +167,8 @@ def run_refresh(args):
                     region=os.environ.get('TECLOSYNC_S3_REGION', 'auto'),
                 )
                 current_pointer = store.read_current_pointer()
+                if current_pointer is not None:
+                    store.validate_state_pointer(current_pointer)
                 state_key = (
                     current_pointer.get('state_key')
                     if isinstance(current_pointer, dict)
@@ -293,12 +295,12 @@ def run_refresh(args):
         if args.publish:
             with progress.phase('publish'):
                 manifest_key = store.publish_release(manifest, run_id, args.output)
-                state_key = store.upload_state_database(args.database, run_id=run_id)
+                state_key, state_sha256 = store.upload_state_database(args.database, run_id=run_id, return_digest=True)
                 new_release_pointer = {
                     'run_id': run_id,
                     'manifest_key': manifest_key,
                     'state_key': state_key,
-                    'state_sha256': sha256_file(args.database),
+                    'state_sha256': state_sha256,
                 }
                 rotation = StateRotator(store).promote(new_release_pointer)
             diagnostics['publish_succeeded'] = True

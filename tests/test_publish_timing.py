@@ -202,7 +202,11 @@ class PublishTimingTests(unittest.TestCase):
         store = _store(MemoryObjectClient({key: content}))
         captured = self.capture()
         with tempfile.TemporaryDirectory() as directory:
-            restored = store.download_state_database(Path(directory) / 'state.db', key=key)
+            restored = store.download_state_database(
+                Path(directory) / 'state.db',
+                key=key,
+                expected_sha256=hashlib.sha256(content).hexdigest(),
+            )
 
         self.assertTrue(restored)
         self.assertIn('publish_step step=restore', captured.getvalue())

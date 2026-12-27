@@ -144,6 +144,7 @@ class StatePointerTest(unittest.TestCase):
                 store.download_state_database(
                     Path(directory) / 'state.db',
                     key=snapshot_key,
+                    expected_sha256='0' * 64,
                 )
 
 

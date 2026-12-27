@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -48,6 +49,18 @@ def sha256_file(path):
 
 
 class SnapshotStore:
+    @staticmethod
+    def validate_state_pointer(pointer):
+        """Reject incomplete or unhashed canonical release pointers."""
+        if not isinstance(pointer, dict):
+            raise ExternalStateError('state_pointer_invalid_shape')
+        if not all(pointer.get(field) for field in ('run_id', 'manifest_key', 'state_key')):
+            raise ExternalStateError('state_pointer_incomplete')
+        digest = pointer.get('state_sha256')
+        if not isinstance(digest, str) or re.fullmatch(r'[0-9a-f]{64}', digest) is None:
+            raise ExternalStateError('state_pointer_sha256_invalid')
+        return digest
+
     _active_totals = None
     _untracked_totals = None
 
@@ -214,6 +227,8 @@ class SnapshotStore:
         # provide a verified immutable snapshot key.
         if not key:
             return False
+        if not isinstance(expected_sha256, str) or re.fullmatch(r'[0-9a-f]{64}', expected_sha256) is None:
+            raise ExternalStateError('state_pointer_sha256_invalid')
         with self.step('restore'):
             prefix = f'{self.prefix}/' if self.prefix else ''
             object_key = key if not prefix or key.startswith(prefix) else self.object_key(key)
@@ -230,7 +245,7 @@ class SnapshotStore:
                             f'state_snapshot_missing:{object_key}'
                         ) from error
                     raise
-                if expected_sha256 and actual != expected_sha256:
+                if actual != expected_sha256:
                     raise ExternalStateError(
                         f'state_snapshot_hash_mismatch:{object_key}:'
                         f'expected={expected_sha256}:actual={actual}'
@@ -241,7 +256,7 @@ class SnapshotStore:
                     temporary_path.unlink()
             return True
 
-    def upload_state_database(self, local_path, run_id=None, relative_prefix='releases'):
+    def upload_state_database(self, local_path, run_id=None, relative_prefix='releases', return_digest=False):
         with self.step('upload_state'):
             path = Path(local_path)
             expected = self._hash_file(path)
@@ -255,7 +270,7 @@ class SnapshotStore:
             actual, _ = self._stream_object(key)
             if actual != expected:
                 raise ExternalStateError('state_database_remote_hash_mismatch')
-            return key
+            return (key, actual) if return_digest else key
 
     def upload_verified(self, local_path, relative_key, expected_sha256):
         actual = self._hash_file(local_path)
