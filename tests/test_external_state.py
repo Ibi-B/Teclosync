@@ -48,7 +48,7 @@ class ExternalStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.db'
             content = b'sqlite-state-snapshot'
-            compressed = zstd.ZstdCompressor(level=6).compress(content)
+            compressed = zstd.ZstdCompressor(level=3).compress(content)
             path.write_bytes(content)
             store = self.store()
             store.client.get_object.return_value = {'Body': io.BytesIO(compressed)}
