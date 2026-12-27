@@ -30,9 +30,11 @@ class StateRotator:
         previous_pointer = self.store.read_previous_pointer()
 
         # Archive the previous-good release before replacing its protected slot.
+        # The archive is slim (catalogue export, manifest, pointer); the full
+        # copy with the state database stays in the previous slot.
         archived_pointer = None
         if previous_pointer:
-            archived_pointer = self.store.copy_release(previous_pointer, 'archive')
+            archived_pointer = self.store.archive_release(previous_pointer)
             self.store.write_pointer(
                 f'archive/{archived_pointer["run_id"]}/pointer.json',
                 archived_pointer,
