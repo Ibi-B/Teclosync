@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Branch containing the read-only production audit
+        description: Branch, tag or SHA containing the audit code
         required: true
-        type: choice
-        default: feature/teelosync-foundation
-        options:
-          - feature/teelosync-foundation
+        type: string
+        default: main
       apply_archive_expiry:
-        description: Apply the 30-day expiry rule to the configured archive/ prefix only after audit safety gates pass
+        description: Leave off. Applies the 30-day rule script, which conflicts with or resets a manually set archive expiry rule
         required: true
         type: boolean
         default: false

@@ -29,6 +29,10 @@ SHA256_METADATA_KEY = 'sha256'
 # Rotation destinations whose copies are also read back and re-hashed. Other
 # destinations (previous, archive) are verified by size and recorded hash.
 READBACK_DESTINATIONS = frozenset({'current'})
+# Archive copies are slim: only these artifacts are kept, next to a rewritten
+# manifest and the archive pointer. The state database and the bulky M3U
+# exports stay in current/previous only, so archive growth stays small.
+ARCHIVE_RETAINED_ARTIFACTS = ('tv-catalog.jsonl.zst',)
 
 
 class ExternalStateError(Exception):
@@ -423,6 +427,88 @@ class SnapshotStore:
             'manifest_key': target_manifest_key,
             'state_key': target_state_key,
             'state_sha256': state_sha256,
+        }
+
+    def archive_release(self, pointer):
+        """Copy a slim archive of a release: catalogue export, manifest and pointer.
+
+        The state database and the other artifacts are deliberately not
+        archived; the release's `previous` copy is the one-run database
+        rollback. The archive manifest lists only what was retained and records
+        what was left out, and the returned pointer has no state_key.
+        """
+        with self.step('copy_archive'):
+            return self._archive_release(pointer)
+
+    def _archive_release(self, pointer):
+        if not isinstance(pointer, dict):
+            raise ExternalStateError('release_pointer_missing')
+        run_id = pointer.get('run_id')
+        manifest_key = pointer.get('manifest_key')
+        if not run_id or not manifest_key:
+            raise ExternalStateError('release_pointer_incomplete')
+
+        manifest_payload = self.download_to_bytes(manifest_key)
+        try:
+            manifest = json.loads(manifest_payload)
+        except (TypeError, ValueError) as error:
+            raise ExternalStateError('release_manifest_invalid_json') from error
+        if not isinstance(manifest, dict) or not isinstance(manifest.get('artifacts'), list):
+            raise ExternalStateError('release_manifest_invalid_shape')
+
+        source_prefix = manifest_key.rsplit('/', 1)[0]
+        target_prefix = self.object_key(f'archive/{run_id}')
+        retained = []
+        omitted = []
+        for artifact in manifest['artifacts']:
+            relative_path = artifact.get('path')
+            expected = artifact.get('sha256')
+            if not relative_path or not expected or relative_path.startswith('/') or '..' in Path(relative_path).parts:
+                raise ExternalStateError('release_artifact_manifest_invalid')
+            if relative_path in ARCHIVE_RETAINED_ARTIFACTS:
+                retained.append(artifact)
+            else:
+                omitted.append(relative_path)
+        retained_paths = [artifact['path'] for artifact in retained]
+        for required in ARCHIVE_RETAINED_ARTIFACTS:
+            if required not in retained_paths:
+                raise ExternalStateError(f'archive_artifact_missing:{required}')
+
+        for artifact in retained:
+            relative_path = artifact['path']
+            self._server_side_copy(
+                f'{source_prefix}/{relative_path}',
+                f'{target_prefix}/{relative_path}',
+                artifact['sha256'],
+                False,
+                relative_path,
+                f'release_artifact_hash_mismatch:{relative_path}',
+            )
+
+        archive_manifest = {
+            **manifest,
+            'artifacts': retained,
+            'archive': {
+                'slim': True,
+                'omitted_artifacts': sorted(omitted),
+                'state_omitted': True,
+                'source_manifest_sha256': hashlib.sha256(manifest_payload).hexdigest(),
+                'source_state_sha256': pointer.get('state_sha256'),
+            },
+        }
+        archive_payload = json.dumps(archive_manifest, indent=2, ensure_ascii=False).encode('utf-8')
+        target_manifest_key = f'{target_prefix}/manifest.json'
+        self._put_verified_bytes(
+            target_manifest_key,
+            archive_payload,
+            hashlib.sha256(archive_payload).hexdigest(),
+        )
+        return {
+            'run_id': run_id,
+            'manifest_key': target_manifest_key,
+            'state_key': None,
+            'source_state_sha256': pointer.get('state_sha256'),
+            'archive': {'slim': True, 'retained_artifacts': retained_paths},
         }
 
     def publish_release(self, manifest, run_id, output_dir, relative_prefix='releases'):

@@ -40,6 +40,10 @@ def build_test_release(store, root, run_id, value):
     padding = output / 'padding.bin'
     seed = hashlib.sha256(f'{run_id}:{value}'.encode()).digest()
     padding.write_bytes((seed * (MULTIPART_ARTIFACT_BYTES // len(seed) + 1))[:MULTIPART_ARTIFACT_BYTES])
+    # Archives keep only the catalogue export. It is copied by hash and never
+    # decoded, so fixed bytes are enough to exercise the slim archive path.
+    catalogue = output / 'tv-catalog.jsonl.zst'
+    catalogue.write_bytes(f'verification-catalogue-{run_id}-{value}'.encode())
     manifest = {
         'schema_version': 1,
         'run_id': run_id,
@@ -55,6 +59,11 @@ def build_test_release(store, root, run_id, value):
             'path': padding.name,
             'sha256': sha256_file(padding),
             'bytes': padding.stat().st_size,
+        }, {
+            'id': 'tv-catalog',
+            'path': catalogue.name,
+            'sha256': sha256_file(catalogue),
+            'bytes': catalogue.stat().st_size,
         }],
         'sources': [],
     }
@@ -142,9 +151,9 @@ def assert_copy_recorded_hash_metadata(store, pointer):
     """Every object of a rotated release must carry its SHA-256 as metadata."""
     manifest = json.loads(store.download_to_bytes(pointer['manifest_key']))
     release_prefix = pointer['manifest_key'].rsplit('/', 1)[0]
-    expected = {
-        pointer['state_key']: (pointer['state_sha256'], None),
-    }
+    expected = {}
+    if pointer.get('state_key'):
+        expected[pointer['state_key']] = (pointer['state_sha256'], None)
     for artifact in manifest['artifacts']:
         expected[f'{release_prefix}/{artifact["path"]}'] = (
             artifact['sha256'],
@@ -225,27 +234,38 @@ def main():
                 f'server-side multipart copy of a 12 MiB artifact ({len(part_copies)} part copies)'
             )
 
-            if not store.object_exists(
-                store.object_key('archive/check-1/manifest.json')
-            ):
-                raise RuntimeError('older_previous_release_not_archived')
-            if not store.object_exists(
-                store.object_key('archive/check-1/teclo-sync.db')
-            ):
-                raise RuntimeError('older_previous_state_not_archived')
-            if not store.object_exists(
-                store.object_key('archive/check-1/pointer.json')
-            ):
-                raise RuntimeError('archive_pointer_not_written')
-            result['checks'].append('complete previous release archived')
-
-            assert_release_is_readable(store, current, 3)
-            assert_release_is_readable(store, previous, 2)
+            # The archive is slim: exactly the catalogue export, manifest and
+            # pointer. The database and the other artifacts must not be there.
+            archive_prefix = store.object_key('archive/check-1') + '/'
+            listed = sorted(
+                item['Key'][len(archive_prefix):]
+                for item in store.client.list_objects_v2(
+                    Bucket=store.bucket, Prefix=archive_prefix
+                ).get('Contents', [])
+            )
+            if listed != ['manifest.json', 'pointer.json', 'tv-catalog.jsonl.zst']:
+                raise RuntimeError(f'archive_not_slim:{listed}')
             archived = store.read_pointer('archive/check-1/pointer.json')
             if archived is None:
                 raise RuntimeError('archived_release_pointer_missing')
-            assert_release_is_readable(store, archived, 1)
-            result['checks'].append('current, previous, and archived artifact/state restore with SHA-256')
+            if archived.get('state_key') is not None:
+                raise RuntimeError('archive_pointer_unexpected_state_key')
+            result['checks'].append('archive holds only manifest, pointer and catalogue (no database)')
+
+            assert_release_is_readable(store, current, 3)
+            assert_release_is_readable(store, previous, 2)
+            archived_manifest = json.loads(store.download_to_bytes(archived['manifest_key']))
+            archived_artifacts = archived_manifest['artifacts']
+            if [item['path'] for item in archived_artifacts] != ['tv-catalog.jsonl.zst']:
+                raise RuntimeError('archive_manifest_artifacts_unexpected')
+            archived_catalogue = store.download_to_bytes(
+                archived['manifest_key'].rsplit('/', 1)[0] + '/tv-catalog.jsonl.zst'
+            )
+            if hashlib.sha256(archived_catalogue).hexdigest() != archived_artifacts[0]['sha256']:
+                raise RuntimeError('archive_catalogue_checksum_mismatch')
+            result['checks'].append(
+                'current and previous restore with SHA-256; archived catalogue verified'
+            )
 
             for pointer in (current, previous, archived):
                 assert_copy_recorded_hash_metadata(store, pointer)

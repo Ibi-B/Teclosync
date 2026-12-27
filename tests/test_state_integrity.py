@@ -156,7 +156,22 @@ class PointerRollbackTest(unittest.TestCase):
             }
             self.fail_current_once = False
             self.fail_previous_once = False
+            self.fail_archive = False
             self.deleted_prefixes = []
+            self.archived_releases = []
+
+        def archive_release(self, pointer):
+            if self.fail_archive:
+                raise RuntimeError('archive_creation_failed')
+            archived = {
+                'run_id': pointer['run_id'],
+                'manifest_key': f'archive/{pointer["run_id"]}/manifest.json',
+                'state_key': None,
+                'source_state_sha256': pointer.get('state_sha256'),
+                'archive': {'slim': True},
+            }
+            self.archived_releases.append(archived)
+            return archived
 
         def read_current_pointer(self):
             return self.pointers.get('current/current.json')
@@ -185,6 +200,33 @@ class PointerRollbackTest(unittest.TestCase):
 
         def delete_prefix(self, prefix):
             self.deleted_prefixes.append(prefix)
+
+    def test_archive_failure_leaves_both_protected_pointers_unchanged(self):
+        previous = {
+            'run_id': 'old-previous',
+            'manifest_key': 'previous/old-previous/manifest.json',
+            'state_key': 'previous/old-previous/teclo-sync.db',
+        }
+        current = {
+            'run_id': 'old-current',
+            'manifest_key': 'current/old-current/manifest.json',
+            'state_key': 'current/old-current/teclo-sync.db',
+        }
+        store = self.AmbiguousStore(current, previous)
+        store.fail_archive = True
+
+        with self.assertRaisesRegex(RuntimeError, 'archive_creation_failed'):
+            StateRotator(store).promote({
+                'run_id': 'new-run',
+                'manifest_key': 'releases/new-run/manifest.json',
+                'state_key': 'releases/new-run/teclo-sync.db',
+            })
+
+        self.assertEqual(store.pointers['current/current.json'], current)
+        self.assertEqual(store.pointers['previous/current.json'], previous)
+        self.assertNotIn('archive/old-previous/pointer.json', store.pointers)
+        self.assertEqual(store.archived_releases, [])
+        self.assertEqual(store.deleted_prefixes, [])
 
     def test_failed_current_pointer_verification_restores_both_slots(self):
         previous = {
