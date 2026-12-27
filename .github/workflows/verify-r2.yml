@@ -1,13 +1,10 @@
 name: Verify Teclosync R2 snapshot lifecycle
 
 on:
+  push:
+    branches:
+      - perf/compress-r2-state-database
   workflow_dispatch:
-    inputs:
-      source_ref:
-        description: Branch or ref containing the R2 verification implementation
-        required: true
-        type: string
-        default: main
 
 permissions:
   contents: read
@@ -17,10 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check out the implementation under test
+      - name: Check out the selected implementation revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref }}
+          # Use the exact commit selected by workflow_dispatch or pushed to the branch.
+          ref: ${{ github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
