@@ -252,13 +252,21 @@ def verify_release(s3, bucket, base, slot, pointer):
     run_id = pointer.get("run_id")
     manifest_key = safe_key(base, pointer.get("manifest_key"))
     state_key = safe_key(base, pointer.get("state_key"))
-    if not run_id or not manifest_key.endswith("/manifest.json") or not state_key.endswith("/teclo-sync.db"):
+    compression = pointer.get("state_compression")
+    if compression not in (None, "zstd"):
+        raise RuntimeError(f"{slot}_state_compression_unsupported")
+    state_name = "teclo-sync.db.zst" if compression == "zstd" else "teclo-sync.db"
+    if (
+        not run_id
+        or not manifest_key.endswith("/manifest.json")
+        or not state_key.endswith("/" + state_name)
+    ):
         raise RuntimeError(f"{slot}_pointer_incomplete")
     expected_slot_prefix = f"{base.rstrip('/')}/{slot}/"
     if not manifest_key.startswith(expected_slot_prefix) or not state_key.startswith(expected_slot_prefix):
         raise RuntimeError(f"{slot}_pointer_references_wrong_slot")
     release_prefix = manifest_key.rsplit("/", 1)[0]
-    if release_prefix.rsplit("/", 1)[-1] != str(run_id) or state_key != f"{release_prefix}/teclo-sync.db":
+    if release_prefix.rsplit("/", 1)[-1] != str(run_id) or state_key != f"{release_prefix}/{state_name}":
         raise RuntimeError(f"{slot}_pointer_release_path_mismatch")
     manifest_bytes = s3.get_object(Bucket=bucket, Key=manifest_key)["Body"].read()
     manifest = json.loads(manifest_bytes)
@@ -286,16 +294,67 @@ def verify_release(s3, bucket, base, slot, pointer):
             if item["m3u_entries"] != item["manifest_channel_count"]:
                 raise RuntimeError(f"{slot}_m3u_entry_count_mismatch:{relative}")
         artifact_results.append(item)
-    state_bytes = s3.get_object(Bucket=bucket, Key=state_key)["Body"].read()
-    state_hash = sha256(state_bytes)
+
     expected_state_hash = pointer.get("state_sha256")
-    if not expected_state_hash:
+    if not isinstance(expected_state_hash, str) or len(expected_state_hash) != 64:
         raise RuntimeError(f"{slot}_state_hash_missing")
-    if state_hash != expected_state_hash:
-        raise RuntimeError(f"{slot}_state_hash_mismatch")
-    if catalogue_payload is None:
-        raise RuntimeError(f"{slot}_catalogue_artifact_missing")
-    state = source_and_catalogue_audit(state_bytes, catalogue_payload, run_id)
+    expected_object_hash = pointer.get("state_object_sha256")
+    if compression == "zstd" and (
+        not isinstance(expected_object_hash, str) or len(expected_object_hash) != 64
+    ):
+        raise RuntimeError(f"{slot}_state_object_hash_missing")
+
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    state_temp = REPORT.parent / f"audit-staging-{slot}.db"
+    object_temp = REPORT.parent / f"audit-staging-{slot}.db.zst"
+    state_response = s3.get_object(Bucket=bucket, Key=state_key)
+    body = state_response["Body"]
+    object_digest = hashlib.sha256()
+    try:
+        sink_path = object_temp if compression == "zstd" else state_temp
+        with open(sink_path, "wb") as sink:
+            while True:
+                chunk = body.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                object_digest.update(chunk)
+                sink.write(chunk)
+    finally:
+        close = getattr(body, "close", None)
+        if close:
+            close()
+    object_hash = object_digest.hexdigest()
+    if expected_object_hash and object_hash != expected_object_hash:
+        raise RuntimeError(f"{slot}_state_object_hash_mismatch")
+
+    raw_digest = hashlib.sha256()
+    try:
+        if compression == "zstd":
+            with open(object_temp, "rb") as source, open(state_temp, "wb") as sink:
+                with zstandard.ZstdDecompressor().stream_reader(source) as reader:
+                    while True:
+                        chunk = reader.read(8 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        raw_digest.update(chunk)
+                        sink.write(chunk)
+        else:
+            with open(state_temp, "rb") as source:
+                for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+                    raw_digest.update(chunk)
+        state_hash = raw_digest.hexdigest()
+        if state_hash != expected_state_hash:
+            raise RuntimeError(f"{slot}_state_hash_mismatch")
+        if catalogue_payload is None:
+            raise RuntimeError(f"{slot}_catalogue_artifact_missing")
+        state = source_and_catalogue_audit(state_temp, catalogue_payload, run_id)
+    finally:
+        for temporary in (state_temp, object_temp):
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
     sources = manifest.get("sources", [])
     manifest_source_counts = {item.get("source_id"): item.get("channel_count") for item in sources if isinstance(item, dict)}
     db_source_counts = {item["source_id"]: item["channel_count"] for item in state.get("source_counts", [])}
@@ -308,6 +367,8 @@ def verify_release(s3, bucket, base, slot, pointer):
         "run_id": run_id,
         "manifest_key": manifest_key,
         "state_key": state_key,
+        "state_compression": compression or "none",
+        "state_object_sha256_verified": bool(expected_object_hash and object_hash == expected_object_hash) if expected_object_hash else bool(object_hash == state_hash),
         "manifest_generated_at": manifest.get("generated_at"),
         "artifact_count": len(artifact_results),
         "artifacts": artifact_results,
@@ -316,7 +377,6 @@ def verify_release(s3, bucket, base, slot, pointer):
         "source_count_mismatches": source_count_mismatches,
         "database_and_catalogue": state,
     }
-
 
 def read_cloudflare_json(url, headers, max_attempts=4):
     """Retry transient Cloudflare API failures without turning them into permanent gates."""
