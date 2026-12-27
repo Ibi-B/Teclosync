@@ -48,15 +48,14 @@ class ExternalStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.db'
             content = b'sqlite-state-snapshot'
-            compressed = zstd.ZstdCompressor(level=3).compress(content)
             path.write_bytes(content)
             store = self.store()
-            store.client.get_object.return_value = {'Body': io.BytesIO(compressed)}
             uploaded = {}
             def capture_upload(filename, bucket, key, ExtraArgs):
                 uploaded['bytes'] = Path(filename).read_bytes()
                 uploaded['key'] = key
                 uploaded['args'] = ExtraArgs
+                store.client.get_object.return_value = {'Body': io.BytesIO(uploaded['bytes'])}
             store.client.upload_file.side_effect = capture_upload
 
             key, raw_digest, object_digest, compression = store.upload_state_database(
@@ -67,9 +66,9 @@ class ExternalStateTests(unittest.TestCase):
 
             self.assertEqual(key, 'telclosync/state/releases/run-123/teclo-sync.db.zst')
             self.assertEqual(raw_digest, hashlib.sha256(content).hexdigest())
-            self.assertEqual(object_digest, hashlib.sha256(compressed).hexdigest())
+            self.assertEqual(object_digest, hashlib.sha256(uploaded['bytes']).hexdigest())
             self.assertEqual(compression, 'zstd')
-            self.assertEqual(uploaded['bytes'], compressed)
+            self.assertEqual(zstd.ZstdDecompressor().decompress(uploaded['bytes']), content)
             self.assertEqual(uploaded['key'], key)
             self.assertEqual(
                 uploaded['args'],
