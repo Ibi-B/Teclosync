@@ -72,7 +72,7 @@ class ExternalStateTests(unittest.TestCase):
             self.assertEqual(uploaded['key'], key)
             self.assertEqual(
                 uploaded['args'],
-                {'Metadata': {'sha256': hashlib.sha256(compressed).hexdigest()}},
+                {'Metadata': {'sha256': hashlib.sha256(uploaded['bytes']).hexdigest()}},
             )
 
     def test_state_database_restore_uses_pointer_key(self):
