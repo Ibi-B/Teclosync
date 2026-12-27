@@ -50,8 +50,9 @@ class ExternalStateTests(unittest.TestCase):
             store = self.store()
             store.client.get_object.return_value = {'Body': io.BytesIO(content)}
 
-            key = store.upload_state_database(path, run_id='run-123')
+            key, digest = store.upload_state_database(path, run_id='run-123')
 
+            self.assertEqual(digest, hashlib.sha256(content).hexdigest())
             self.assertEqual(
                 key,
                 'telclosync/state/releases/run-123/teclo-sync.db',
@@ -71,7 +72,11 @@ class ExternalStateTests(unittest.TestCase):
             key = 'telclosync/state/releases/previous-run/teclo-sync.db'
             store.client.get_object.return_value = {'Body': io.BytesIO(content)}
 
-            restored = store.download_state_database(path, key=key)
+            restored = store.download_state_database(
+                path,
+                key=key,
+                expected_sha256=hashlib.sha256(content).hexdigest(),
+            )
 
             self.assertTrue(restored)
             self.assertEqual(path.read_bytes(), content)
@@ -79,6 +84,42 @@ class ExternalStateTests(unittest.TestCase):
                 Bucket='test-bucket',
                 Key=key,
             )
+
+    def test_restore_rejects_missing_expected_digest_before_remote_read(self):
+        store = self.store()
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ExternalStateError, 'state_pointer_sha256_invalid'):
+                store.download_state_database(
+                    Path(directory) / 'state.db',
+                    key='telclosync/state/releases/run-1/teclo-sync.db',
+                )
+        store.client.get_object.assert_not_called()
+
+    def test_restore_rejects_malformed_expected_digest_before_remote_read(self):
+        store = self.store()
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ExternalStateError, 'state_pointer_sha256_invalid'):
+                store.download_state_database(
+                    Path(directory) / 'state.db',
+                    key='telclosync/state/releases/run-1/teclo-sync.db',
+                    expected_sha256='not-a-sha256',
+                )
+        store.client.get_object.assert_not_called()
+
+    def test_current_state_pointer_requires_all_fields_and_sha256(self):
+        with self.assertRaisesRegex(ExternalStateError, 'state_pointer_incomplete'):
+            SnapshotStore.validate_state_pointer({
+                'run_id': 'run-1',
+                'manifest_key': 'releases/run-1/manifest.json',
+                'state_key': 'releases/run-1/teclo-sync.db',
+            })
+        with self.assertRaisesRegex(ExternalStateError, 'state_pointer_sha256_invalid'):
+            SnapshotStore.validate_state_pointer({
+                'run_id': 'run-1',
+                'manifest_key': 'releases/run-1/manifest.json',
+                'state_key': 'releases/run-1/teclo-sync.db',
+                'state_sha256': 'bad',
+            })
 
     def test_missing_pointer_key_does_not_restore_legacy_database(self):
         with tempfile.TemporaryDirectory() as directory:
