@@ -112,6 +112,7 @@ class CliIntegrationTest(unittest.TestCase):
                     'run_id': 'previous-run',
                     'manifest_key': 'telclosync/state/releases/previous-run/manifest.json',
                     'state_key': 'telclosync/state/releases/previous-run/teclo-sync.db',
+                    'state_sha256': 'a' * 64,
                 }
                 store.read_current_pointer.return_value = old_pointer
                 store.download_state_database.return_value = True
@@ -119,7 +120,8 @@ class CliIntegrationTest(unittest.TestCase):
                     'telclosync/state/releases/20260101T000000Z/manifest.json'
                 )
                 store.upload_state_database.return_value = (
-                    'telclosync/state/releases/20260101T000000Z/teclo-sync.db'
+                    'telclosync/state/releases/20260101T000000Z/teclo-sync.db',
+                    'c' * 64,
                 )
                 status = run_refresh(args)
 
@@ -152,11 +154,12 @@ class CliIntegrationTest(unittest.TestCase):
             store.upload_state_database.assert_called_once_with(
                 str(database_path),
                 run_id=payload['run_id'],
+                return_digest=True,
             )
             store.download_state_database.assert_called_once_with(
                 str(database_path),
                 key=old_pointer['state_key'],
-                expected_sha256=None,
+                expected_sha256='a' * 64,
             )
             self.assertEqual(payload['diagnostics_object_key'], 'telclosync/diagnostics/refresh-test.json')
             store.upload_diagnostic.assert_called()
@@ -302,6 +305,7 @@ class CliIntegrationTest(unittest.TestCase):
                 'run_id': 'old-run',
                 'manifest_key': 'telclosync/state/releases/old-run/manifest.json',
                 'state_key': 'telclosync/state/releases/old-run/teclo-sync.db',
+                'state_sha256': 'b' * 64,
             }
             with (
                 patch.dict(os.environ, self._environment()),
