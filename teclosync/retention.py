@@ -1,5 +1,6 @@
 from teclosync import progress
-from teclosync.external_state import ExternalStateError
+from teclosync.external_state import ExternalStateError, SnapshotStore
+from teclosync.slim_release import copy_slim_release
 
 # Only run folders directly below these slots may be deleted after promotion.
 CLEANUP_SLOTS = frozenset({'releases', 'current', 'previous', 'staging'})
@@ -39,6 +40,16 @@ class StateRotator:
         ):
             raise ExternalStateError(f'unsafe_cleanup_prefix:{source_prefix}')
         return value
+
+    def _copy_previous(self, pointer):
+        """Copy the outgoing current release into the previous slot.
+
+        Against the real R2 store the copy is slim: state database, catalogue and
+        manifest only. Other stores (test doubles) keep the full copy_release call.
+        """
+        if isinstance(self.store, SnapshotStore):
+            return copy_slim_release(self.store, pointer, 'previous')
+        return self.store.copy_release(pointer, 'previous')
 
     def _restore_pointer(self, name, pointer):
         if pointer is None:
@@ -104,7 +115,7 @@ class StateRotator:
 
         # Prepare complete verified copies before changing either live pointer.
         next_previous_pointer = (
-            self.store.copy_release(current_pointer, 'previous')
+            self._copy_previous(current_pointer)
             if current_pointer
             else None
         )
