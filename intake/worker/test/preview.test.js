@@ -55,3 +55,11 @@ test("M3U bodies remain invalid before submission", () => {
   assert.equal(preview.playlistBody, true);
   assert.equal(preview.valid, false);
 });
+
+test("preview rejects batches whose indexed report would exceed the Worker limit", () => {
+  const line = Array.from({ length: 10_001 }, (_, index) => "https://x.example/" + index).join(" ");
+  const preview = buildSubmissionPreview(line);
+  assert.equal(preview.tooManyEntries, true);
+  assert.equal(preview.entries.length, 10_000);
+  assert.equal(preview.valid, false);
+});
