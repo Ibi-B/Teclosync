@@ -8,34 +8,52 @@ MAX_LINES = 5000
 MAX_BYTES = 2_000_000
 
 
+@dataclass(frozen=True)
+class BatchItem:
+    """One indexed source candidate, or one invalid input line reserving its index."""
+    source_index: int
+    url: str | None
+    invalid_reason: str | None = None
+
+
 @dataclass
 class Batch:
     batch_id: str
-    urls: list[str]
-    bad_lines: int
+    items: list[BatchItem]
+
+    @property
+    def urls(self) -> list[str]:
+        return [item.url for item in self.items if item.url is not None]
+
+    @property
+    def bad_lines(self) -> int:
+        return sum(item.url is None for item in self.items)
 
 
 PLAYLIST_MARKER = "#EXT"
-URL_RE = re.compile(r"https?://[^\s<>\"'\[\]()]+", re.IGNORECASE)
+URL_RE = re.compile(r"https?://[^\\s<>\\\"'\\[\\]()]+", re.IGNORECASE)
 TRAILING = ".,;:!?"
 
 
 def _clean(line: str) -> str:
     """Strip whitespace and any UTF-8 BOM (U+FEFF) from both ends of a line."""
-    return line.strip(" \t\r\n\ufeff")
+    return line.strip(" \\t\\r\\n\\ufeff")
 
 
 def extract_urls(line: str) -> list[str]:
-    """Every usable http(s) URL in a line, in order, without duplicates.
+    """Every usable http(s) URL in a line, in order, without within-line duplicates.
 
     Accepts plain URLs, Markdown links [url](url), <url>, quoted URLs and several URLs per line.
     """
     out: list[str] = []
     for match in URL_RE.finditer(line):
         url = match.group(0).rstrip(TRAILING)
-        parts = urlsplit(url)
-        if parts.scheme.lower() in ("http", "https") and parts.hostname and url not in out:
-            out.append(url)
+        try:
+            parts = urlsplit(url)
+            if parts.scheme.lower() in ("http", "https") and parts.hostname and url not in out:
+                out.append(url)
+        except ValueError:
+            continue
     return out
 
 
@@ -54,14 +72,22 @@ def _load(store, batch_id: str) -> Batch:
     lines = [l for l in lines if l and not l.startswith("#")]
     if len(lines) > MAX_LINES or len(lines) != meta.get("count"):
         raise ValueError("count")
-    urls, bad = [], 0
+
+    # Every extracted URL gets a stable 1-based position. An invalid meaningful
+    # line also reserves one position, so duplicates and invalid lines never
+    # renumber later entries. Multiple URLs on one line get consecutive indexes.
+    items: list[BatchItem] = []
+    source_index = 0
     for line in lines:
         found = extract_urls(line)
         if found:
-            urls.extend(found)
+            for url in found:
+                source_index += 1
+                items.append(BatchItem(source_index, url))
         else:
-            bad += 1
-    return Batch(batch_id, urls, bad)
+            source_index += 1
+            items.append(BatchItem(source_index, None, "no_valid_url"))
+    return Batch(batch_id, items)
 
 
 def read_incoming(store) -> tuple[list[Batch], list[str], list[str]]:
