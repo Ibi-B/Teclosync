@@ -200,7 +200,9 @@ function renderReport(data) {
   const fields = [
     ["Added", "added"], ["Healthy", "ok"], ["Failed", "failed"], ["Checked", "checked"],
     ["Deferred", "deferred"], ["Skipped duplicates", "skippedDuplicates"],
-    ["Invalid batches", "invalidBatches"], ["Active sources", "active"]
+    ["Invalid batches", "invalidBatches"], ["Active sources", "active"],
+    ["Recent results reused", "reused"], ["Inconclusive checks", "inconclusive"],
+    ["Rate-limited checks", "rateLimited"]
   ];
   for (const [label, key] of fields) report.append(metric(label, summary[key]));
   $("report-state").textContent = "Latest applied run · " + data.runId;
@@ -323,11 +325,28 @@ function renderBatchResult(data) {
     const reason = document.createElement("span");
     reason.textContent = item.reasonCode || "—";
     const counts = document.createElement("span");
-    counts.textContent = item.status === "healthy"
+    const hasEntryCounts = item.totalEntries !== undefined ||
+      item.channels !== undefined || item.vod !== undefined;
+    const sampled = Number.isSafeInteger(item.sampledStreams) &&
+      Number.isSafeInteger(item.samplePopulation) &&
+      (item.sampledStreams > 0 || item.samplePopulation > 0)
+      ? "Sampled " + item.sampledStreams + " of " +
+        (item.samplePopulationComplete ? "" : "at least ") + item.samplePopulation +
+        " eligible streams · " + (item.samplePassed ?? 0) + " passed · " +
+        (item.sampleFailed ?? 0) + " failed · " +
+        (item.sampleInconclusive ?? 0) + " inconclusive"
+      : null;
+    const entryCounts = hasEntryCounts
       ? "Total " + (item.totalEntries ?? "—") +
         " · Live " + (item.channels ?? "not classified") +
         " · VOD " + (item.vod ?? "not classified")
-      : "—";
+      : null;
+    counts.textContent = [
+      entryCounts,
+      sampled,
+      item.reused ? "Recent verified result reused" : null,
+      item.inconclusive ? "Probe inconclusive; retry pending" : null
+    ].filter(Boolean).join(" · ") || "—";
     row.append(index, status, reason, counts);
     table.append(row);
   }

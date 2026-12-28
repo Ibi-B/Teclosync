@@ -22,14 +22,14 @@ const DEFAULT_BUCKET = "telclosync-state-store";
 const SUMMARY_FIELDS = [
   "batches", "invalidBatches", "uncommitted", "added", "skippedDuplicates",
   "badLines", "checked", "skipped", "deferred", "ok", "failed", "errors",
-  "purged", "active"
+  "purged", "active", "reused", "inconclusive", "rateLimited"
 ];
 const RESULT_STATUSES = new Set(["healthy", "failed", "duplicate", "invalid", "deferred"]);
 const REASON_CODES = new Set([
   "no_valid_url", "duplicate_in_batch", "already_tracked", "time_budget",
   "xtream_auth_failed", "fetch_failed", "invalid_content", "empty_playlist",
   "no_live_entries", "scan_limited", "sample_failed", "probe_error",
-  "invalid_batch", "batch_not_found"
+  "invalid_batch", "batch_not_found", "rate_limited"
 ]);
 
 function json(data, status = 200) {
@@ -288,11 +288,17 @@ function safeBatchResult(report, requestedBatchId) {
         status: item.status,
         reasonCode: REASON_CODES.has(item.reasonCode) ? item.reasonCode : null
       };
-      if (item.status === "healthy") {
-        clean.totalEntries = Number.isSafeInteger(item.totalEntries) && item.totalEntries >= 0 ? item.totalEntries : null;
-        clean.channels = Number.isSafeInteger(item.channels) && item.channels >= 0 ? item.channels : null;
-        clean.vod = Number.isSafeInteger(item.vod) && item.vod >= 0 ? item.vod : null;
+      for (const [source, target] of [
+        ["totalEntries", "totalEntries"], ["channels", "channels"], ["vod", "vod"],
+        ["sampledStreams", "sampledStreams"], ["samplePopulation", "samplePopulation"],
+        ["samplePassed", "samplePassed"], ["sampleFailed", "sampleFailed"],
+        ["sampleInconclusive", "sampleInconclusive"], ["sampleRequired", "sampleRequired"]
+      ]) {
+        if (Number.isSafeInteger(item[source]) && item[source] >= 0) clean[target] = item[source];
       }
+      if (item.samplePopulationComplete === true) clean.samplePopulationComplete = true;
+      if (item.inconclusive === true) clean.inconclusive = true;
+      if (item.reused === true) clean.reused = true;
       items.push(clean);
     }
   }

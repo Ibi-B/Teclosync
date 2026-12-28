@@ -71,3 +71,14 @@ The intake Worker uses the existing bucket binding and a secret named `INTAKE_TO
 ## H0 intake PWA
 
 The private PWA and Worker are implemented in `intake/worker`. It accepts pasted URL lists and .txt files, rejects M3U channel bodies, writes the text object before the metadata commit marker, and displays the latest applied counts-only report. See `intake/README.md` for local tests and manual deployment steps. Deployment remains separate from repository validation.
+
+
+## Health verification, sampling and rate limits
+
+- Health checks are playlist-level verification. The worker does not probe every stream URL in a multi-million-entry catalogue.
+- A playlist scan identifies the eligible live and unclassified stream population, then reservoir-samples at most 10 candidate stream URLs. Each selected sample is checked; the check does not stop early after meeting the success threshold.
+- Reports state the exact sample size and population, for example "sampled 10 of 240 eligible streams". When the playlist scan was incomplete, the population is explicitly labelled as a lower bound ("at least N observed").
+- Per-host request starts, including redirect destinations, are spaced by `TECLOSYNC_HEALTH_HOST_INTERVAL_SECONDS` (default 1 second); same-host keys ignore URL user-info and normalize default HTTP(S) ports. The existing per-host concurrency semaphore is retained. A worker waits inline for at most `TECLOSYNC_HEALTH_HOST_MAX_INLINE_WAIT_SECONDS` (default 10 seconds); longer cooldowns are returned as inconclusive and resumed in a later run. HTTP 429 responses use `Retry-After` when available (bounded to 15 minutes), otherwise a 60-second default backoff.
+- A rate-limited playlist or stream probe is inconclusive, not a failed source. It remains pending for a later health run and does not increment the source's failure/quarantine counter.
+- A successful result is reusable for 12 hours by default. The health CLI accepts `--reuse-hours` (0–168) so the cache window can be tuned per run. Reused results are labelled in batch reports and included in aggregate counters.
+- When a result is deferred by the job time budget or rate limiting, the ledger retains a reference to the original batch/index. A later applied run updates that original batch report when the source reaches a definitive result.
