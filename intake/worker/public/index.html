@@ -24,7 +24,7 @@
       <section class="intro">
         <p class="eyebrow">PLAYLIST OPERATIONS / V1</p>
         <h1>One place to bring<br><em>your playlists together.</em></h1>
-        <p class="lede">Submit new playlist sources, follow the health checks and copy published Teclosync outputs. Private upstream URLs stay out of the dashboard.</p>
+        <p class="lede">Submit new playlist sources, follow indexed health results and copy published Teclosync outputs. Raw upstream URLs go directly from your browser to private R2 storage; the Worker receives no source list.</p>
       </section>
 
       <nav class="workspace-nav" aria-label="Workspace sections">
@@ -86,18 +86,19 @@
           </div>
           <label for="playlist-input">Playlist URL list</label>
           <textarea id="playlist-input" rows="8" spellcheck="false" placeholder="https://provider.example/get.php?username=…&amp;password=…&#10;https://another-provider.example/playlist.m3u&#10;&#10;Paste playlist source URLs here. Do not paste the contents of an M3U channel playlist."></textarea>
-          <div class="input-footer"><span>Raw source URLs remain private and are never shown in previews or history.</span><span id="byte-count">0 bytes</span></div>
+          <div class="input-footer"><span>Raw source URLs remain in browser memory and are uploaded directly to R2; they are not sent to the Worker.</span><span id="byte-count">0 bytes</span></div>
           <div id="preview" class="preview" aria-live="polite">
-            <div class="preview-title"><span>SUBMISSION PREVIEW</span><span id="preview-state">WAITING FOR INPUT</span></div>
+            <div class="preview-title"><span>INDEXED SUBMISSION PREVIEW</span><span id="preview-state">WAITING FOR INPUT</span></div>
             <div class="stats-grid">
               <div><strong id="stat-lines">0</strong><span>Lines</span></div>
-              <div><strong id="stat-urls">0</strong><span>URLs found</span></div>
+              <div><strong id="stat-urls">0</strong><span>Unique URLs</span></div>
               <div><strong id="stat-duplicates">0</strong><span>Duplicates</span></div>
-              <div><strong id="stat-bad">0</strong><span>Other lines</span></div>
+              <div><strong id="stat-bad">0</strong><span>Invalid lines</span></div>
             </div>
-            <p id="preview-message" class="hint">Add a URL list to see the validation preview. Credentials are never displayed here.</p>
+            <p id="preview-message" class="hint">Each extracted source receives a stable 1-based index. Duplicates and invalid lines retain their positions; raw URLs are never rendered.</p>
+            <div id="preview-items" class="preview-items" aria-label="Indexed source preview"></div>
           </div>
-          <div class="submit-row"><p class="hint">Submissions create immutable incoming batches. Retrying the same payload uses the same batch ID.</p><button id="submit" class="button button-primary" type="button" disabled>Submit batch <span>↗</span></button></div>
+          <div class="submit-row"><p class="hint">The browser uploads the source file directly to a single incoming R2 object using a five-minute presigned URL. The Worker receives only its digest and counts.</p><button id="submit" class="button button-primary" type="button" disabled>Submit batch <span>↗</span></button></div>
           <p id="submit-status" class="submit-status" role="status"></p>
         </section>
       </section>
@@ -115,7 +116,7 @@
           <p id="report-state" class="hint">Connect in Add Playlists to load the latest applied report.</p>
           <div id="report" class="report-grid"><div class="report-empty">No report loaded.</div></div>
           <div class="report-footer">
-            <span id="report-meta">Only allowlisted counters are returned. Raw source URLs and credentials are not exposed.</span>
+            <span>Per-batch indexed results are available under Import History after an applied health run. Dry-run results appear in the GitHub Actions run summary.</span>
             <a href="https://github.com/Ibi-B/Teclosync/actions/workflows/health.yml" target="_blank" rel="noopener noreferrer">Open health workflow ↗</a>
           </div>
         </section>
@@ -129,6 +130,7 @@
         <section class="panel">
           <p class="hint history-note">Accepted batch receipts are stored locally in this browser. Only batch IDs, timestamps, line counts and short hashes are retained—never source URLs, credentials or the intake token.</p>
           <div id="import-history" class="history-list" aria-live="polite"><p class="empty-state">No accepted batches recorded in this browser yet.</p></div>
+          <div id="batch-results" class="batch-results" aria-live="polite"><p class="empty-state">Choose View results to inspect indexed health results for a batch.</p></div>
         </section>
       </section>
     </main>
