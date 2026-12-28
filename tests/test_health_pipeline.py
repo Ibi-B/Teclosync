@@ -198,7 +198,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(st.list_keys("incoming"), [])
             self.assertEqual(len(st.list_keys("processed")), 2)
             self.assertEqual(len(st.list_keys("rejected")), 2)
-            self.assertEqual(len(st.list_keys("reports")), 1)
+            self.assertEqual(len(st.list_keys("reports")), 2)
             self.assertNotIn("password", json.dumps(s))
             self.assertNotIn("password", st.get(st.list_keys("reports")[0]).decode())
 

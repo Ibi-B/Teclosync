@@ -15,12 +15,13 @@ state/versions/{runId}/manifest.json   PRIVATE: raw URLs
 processed/{batchId}.{txt,meta.json}    after a successful --apply
 rejected/{batchId}.{txt,meta.json}     invalid batches
 reports/{runId}.json                   counts only
+reports/current.json                  pointer to latest applied counts-only report
 ```
 
 With the default prefix, the full object key of a new batch is `telclosync/health/incoming/{batchId}.txt`.
 
 ## Batch rules
-- `batchId`: UTC timestamp plus a short random suffix, e.g. `20261213T180000Z-ab12`.
+- `batchId`: deterministic hash of the client submission key plus the payload SHA-256. Retries of the same submission resolve to the same batch ID.
 - Max 5,000 lines and 2 MB.
 - URL extraction: every `http://` or `https://` URL found in a line is used, so plain URLs, Markdown links
   `[url](url)` or `[text](url)`, `<url>`, quoted URLs and several URLs on one line all work. Trailing
@@ -46,7 +47,7 @@ With the default prefix, the full object key of a new batch is `telclosync/healt
   Writes, moves and deletes nothing in R2.
 - `--apply`: writes a new state version, switches `current.json` (previous.json keeps the old one),
   then moves `.meta.json` first and `.txt` second to `processed/` or `rejected/` (a crash can only
-  leave an uncommitted `.txt`, never an orphan meta), then writes the report.
+  leave an uncommitted `.txt`, never an orphan meta), then writes `reports/{runId}.json` and finally `reports/current.json`, even when no state change was needed.
   If `current.json` changed during the run, nothing is written and the run exits 1 (`state_conflict`).
 - Pruning keeps the 10 newest versions plus whatever `current.json` and `previous.json` point to.
 
@@ -59,12 +60,14 @@ npx wrangler r2 bucket lifecycle add <bucket> health-processed "telclosync/healt
 npx wrangler r2 bucket lifecycle add <bucket> health-rejected  "telclosync/health/rejected/"  --expire-days 14
 ```
 
-Long-lived R2 API tokens are scoped to buckets, not prefixes, and an R2 bucket binding grants full
-bucket access. If the intake is a Worker, "write-only" must be enforced in the Worker's route logic:
-accept uploads only, only under `incoming/`, with no read or list route. The Worker must apply the same
-prefix rule as `HealthStore` (empty or whitespace falls back to `telclosync/health`).
+The intake Worker uses the existing bucket binding and a secret named `INTAKE_TOKEN`. R2 bindings are bucket-scoped, not prefix-scoped, so route restrictions are enforced in Worker code. The upload route writes only the two fixed incoming keys; it has no arbitrary read, list, delete, move or download route. A separate fixed status route reads only `reports/current.json` and the report it names, then returns an allowlist of numeric counters. It never returns the private manifest, ledger or raw URLs. The Worker applies the same health-prefix isolation rule as `HealthStore`; the prefix defaults to `telclosync/health`.
 
 ## Rollout
 1. Run the workflow manually with `dry_run` = true on the first batch.
 2. Run with `dry_run` = false (shadow mode: ledger fills, nothing is published).
 3. Set repo variable `TECLOSYNC_HEALTH_APPLY` = `true` to let the 01:00 UTC schedule write state.
+
+
+## H0 intake PWA
+
+The private PWA and Worker are implemented in `intake/worker`. It accepts pasted URL lists and .txt files, rejects M3U channel bodies, writes the text object before the metadata commit marker, and displays the latest applied counts-only report. See `intake/README.md` for local tests and manual deployment steps. Deployment remains separate from repository validation.

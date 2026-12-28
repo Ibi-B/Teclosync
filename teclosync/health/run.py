@@ -92,9 +92,15 @@ def main(argv=None, checker=None, store=None) -> int:
             for bid, dest in [(b.batch_id, "processed") for b in valid] + [(b, "rejected") for b in invalid]:
                 store.move(f"{INCOMING}/{bid}.meta.json", f"{dest}/{bid}.meta.json")
                 store.move(f"{INCOMING}/{bid}.txt", f"{dest}/{bid}.txt")
-            store.put(f"reports/{run_id}.json", json.dumps(summary, sort_keys=True).encode())
         for bid in leftovers:
             store.delete(f"{INCOMING}/{bid}.txt")
+        # A fixed pointer lets the private PWA show the latest counts-only applied report.
+        # It is written after the report; dry runs never write either object.
+        store.put(f"reports/{run_id}.json", json.dumps(summary, sort_keys=True).encode())
+        store.put("reports/current.json", json.dumps({
+            "runId": run_id,
+            "updatedAt": now.isoformat()
+        }, sort_keys=True).encode())
 
     print(json.dumps(summary))
     path = os.environ.get("GITHUB_STEP_SUMMARY")

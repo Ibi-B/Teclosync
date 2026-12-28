@@ -1,0 +1,1 @@
+{"name":"teclosync-health-intake","private":true,"type":"module","scripts":{"test":"node --check public/app.js && node --check public/catalogue.js && node --test test/*.test.js"},"engines":{"node":">=20"}}

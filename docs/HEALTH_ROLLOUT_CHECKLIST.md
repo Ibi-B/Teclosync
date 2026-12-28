@@ -34,6 +34,9 @@ Use the bucket name from the `TECLOSYNC_S3_BUCKET` repo variable. Prefixes assum
 
 ## Later slices
 
-- [ ] H0: intake Worker + PWA (after the first dry run holds up). The batch id must derive from a client submission key plus the payload hash, not a fresh server timestamp per request.
+- [x] H0: intake Worker + PWA implemented on `feat/h0-playlist-intake-pwa`.
+- [ ] Set Worker secret `INTAKE_TOKEN` and deploy manually from `intake/worker`.
+- [ ] Verify authentication, a small upload, and the counts-only report endpoint.
+- [ ] Confirm R2 lifecycle rules do not expire `incoming/`, `state/` or `reports/`.
 - [ ] H2: publish-time filtering with active ledger keys only.
 - [ ] Radsync: handled separately in `Ibi-B/radsync`.
