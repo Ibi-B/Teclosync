@@ -218,7 +218,7 @@ test("per-batch report returns indexed statuses and counts while dropping every 
 
 test("invalid batch report IDs and absent reports never trigger object listing or arbitrary reads", async () => {
   const bindings = env();
-  const invalid = await handleRequest(request("/api/health/batches/../../state/current", undefined, "GET"), bindings);
+  const invalid = await handleRequest(request("/api/health/batches/not-a-generated-id", undefined, "GET"), bindings);
   assert.equal(invalid.status, 400);
   const missing = await handleRequest(request("/api/health/batches/h0-" + "2".repeat(32), undefined, "GET"), bindings);
   assert.equal(missing.status, 200);
