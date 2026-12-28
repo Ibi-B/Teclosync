@@ -265,3 +265,69 @@ test("missing report is an authenticated empty state, not an auth failure", asyn
   assert.equal(response.status, 200);
   assert.equal((await response.json()).available, false);
 });
+
+test("chunked intake capabilities expose the adaptive safety envelope", async () => {
+  const response = await handleRequest(request("/api/intake/capabilities", undefined, "GET"), env());
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(result.limits, {
+    maxChunkBytes: 1_750_000,
+    maxChunkLines: 4_500,
+    maxChunkItems: 9_000,
+    maxSubmissionBytes: 32 * 1024 * 1024,
+    maxChunks: 18,
+    previewItems: 200
+  });
+});
+
+test("chunked prepare validates per-chunk limits and source-index metadata", async () => {
+  const bindings = env();
+  const input = {
+    ...(await metadata()),
+    submissionKey: "client-key-1234567890-c1",
+    submissionGroup: "client-group-1234567890",
+    chunkIndex: 1,
+    chunkCount: 2,
+    sourceIndexStart: 101,
+    indexedItems: 2
+  };
+  const good = await handleRequest(request("/api/batches/prepare", input), bindings);
+  assert.equal(good.status, 200);
+  const tooLarge = await handleRequest(request("/api/batches/prepare", {
+    ...input, payloadBytes: 1_750_001
+  }), bindings);
+  assert.equal(tooLarge.status, 400);
+  assert.equal((await tooLarge.json()).error, "intake_chunk_limit_exceeded");
+  const invalidRange = await handleRequest(request("/api/batches/prepare", {
+    ...input, chunkIndex: 3
+  }), bindings);
+  assert.equal(invalidRange.status, 400);
+});
+
+test("chunk commit marker persists the original submission index range", async () => {
+  const bindings = env();
+  const input = {
+    ...(await metadata()),
+    submissionKey: "client-key-1234567890-c2",
+    submissionGroup: "client-group-1234567890",
+    chunkIndex: 2,
+    chunkCount: 2,
+    sourceIndexStart: 9001,
+    indexedItems: 4
+  };
+  const batchId = await expectedBatchId(input);
+  const response = await handleRequest(request(
+    "/api/batches/commit", input, "POST", TOKEN,
+    { "x-teclosync-batch-id": batchId }
+  ), bindings);
+  assert.equal(response.status, 201);
+  const marker = JSON.parse(bindings.HEALTH_BUCKET.objects.get(
+    "telclosync/health/incoming/" + batchId + ".meta.json"
+  ));
+  assert.equal(marker.submissionGroup, input.submissionGroup);
+  assert.equal(marker.chunkIndex, 2);
+  assert.equal(marker.chunkCount, 2);
+  assert.equal(marker.sourceIndexStart, 9001);
+  assert.equal(marker.indexedItems, 4);
+  assert.equal(marker.payloadBytes, input.payloadBytes);
+});

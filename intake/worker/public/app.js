@@ -2,7 +2,7 @@ import {
   PUBLIC_CATALOGUE_INDEX_URL,
   renderPublishedPlaylists
 } from "/catalogue.js";
-import { buildSubmissionPreview } from "/preview.js";
+import { buildSubmissionPreview, splitSubmissionIntoChunks } from "/preview.js";
 
 const $ = (id) => document.getElementById(id);
 const tokenInput = $("token");
@@ -12,6 +12,7 @@ const HISTORY_KEY = "teclosync.intake.history.v1";
 let connected = false;
 let pendingSubmissionKey = null;
 let currentPreview = null;
+let intakeLimits = null;
 
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -48,7 +49,7 @@ function renderPreviewEntries(entries) {
 }
 
 function renderPreview() {
-  currentPreview = buildSubmissionPreview(playlistInput.value);
+  currentPreview = buildSubmissionPreview(playlistInput.value, intakeLimits || {});
   const p = currentPreview;
   $("stat-lines").textContent = p.lines.toLocaleString();
   $("stat-urls").textContent = p.unique.toLocaleString();
@@ -60,16 +61,36 @@ function renderPreview() {
     ? "WAITING FOR INPUT"
     : p.playlistBody ? "M3U BODY DETECTED" : p.valid ? "READY TO SUBMIT" : "CHECK INPUT";
 
-  let message = "Each extracted source gets a stable 1-based index. Invalid lines and duplicates keep their own positions; source URLs are not displayed.";
+  const limits = p.limits;
+  const maxMiB = (limits.maxSubmissionBytes / (1024 * 1024)).toFixed(0);
+  let message = "Large submissions are split into bounded chunks and uploaded sequentially. Original 1-based indexes are preserved across chunks; source URLs are never displayed.";
   if (p.playlistBody) message = "This looks like an M3U channel playlist body. Submit playlist source URLs instead, one per line.";
-  else if (p.tooManyEntries) message = "This batch exceeds the 10,000 indexed-source limit. Split it into smaller batches.";
-  else if (p.lines > 5000) message = "This batch exceeds the 5,000-line limit.";
-  else if (p.bytes > 2_000_000) message = "This batch exceeds the 2 MB limit.";
+  else if (p.bytes > limits.maxSubmissionBytes) message = "This submission is " +
+    p.bytes.toLocaleString() + " bytes; the current per-submission safety budget is " + maxMiB +
+    " MiB. Nothing has been truncated. Split the input into separate submissions.";
+  else if (p.oversizedLine) message = "At least one input line is larger than a safe upload chunk or contains too many URLs. Split that line across multiple lines.";
+  else if (p.tooManyChunks) message = "This input needs more than " + limits.maxChunks +
+    " upload chunks. Nothing has been truncated. Submit it as multiple smaller groups.";
   else if (playlistInput.value.trim() && p.lines === 0) message = "No playlist source lines found.";
-  else if (playlistInput.value.trim()) message = p.unique.toLocaleString() +
-    " unique source URL(s) ready. The browser uploads the raw file directly to R2; the Worker receives only size, count and SHA-256 metadata.";
+  else if (playlistInput.value.trim()) {
+    message = p.unique.toLocaleString() + " unique source URL(s) ready across " +
+      p.chunkCount.toLocaleString() + " sequential upload chunk(s). Estimated intake objects: " +
+      p.estimatedIntakeObjects.toLocaleString() +
+      " (one payload and one commit marker per chunk). Per-chunk guardrails: " +
+      (limits.maxChunkBytes / (1024 * 1024)).toFixed(2) + " MiB, " +
+      limits.maxChunkLines.toLocaleString() + " meaningful lines and " +
+      limits.maxChunkItems.toLocaleString() + " indexed entries. R2 processing/reporting adds further operations.";
+  }
   $("preview-message").textContent = message;
   renderPreviewEntries(p.entries);
+  if (p.entriesTruncated) {
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = "Showing the first " + p.entries.length.toLocaleString() +
+      " preview rows; all " + p.indexedItems.toLocaleString() +
+      " source indexes are still counted and preserved.";
+    $("preview-items").append(note);
+  }
   submitButton.disabled = !(connected && p.valid && p.unique > 0);
 }
 
@@ -213,7 +234,10 @@ function readImportHistory() {
     return saved.filter((item) =>
       item && typeof item.batchId === "string" && /^h0-[a-f0-9]{32}$/.test(item.batchId) &&
       typeof item.submittedAt === "string" && Number.isSafeInteger(item.lineCount) &&
-      item.lineCount >= 0 && typeof item.sha256Prefix === "string" && /^[a-f0-9]{16}$/.test(item.sha256Prefix)
+      item.lineCount >= 0 && typeof item.sha256Prefix === "string" && /^[a-f0-9]{16}$/.test(item.sha256Prefix) &&
+      (item.submissionGroup === undefined || /^[A-Za-z0-9_-]{16,128}$/.test(item.submissionGroup)) &&
+      (item.chunkIndex === undefined || (Number.isSafeInteger(item.chunkIndex) && item.chunkIndex >= 1)) &&
+      (item.chunkCount === undefined || (Number.isSafeInteger(item.chunkCount) && item.chunkCount >= 1))
     ).slice(0, 100);
   } catch { return []; }
 }
@@ -234,12 +258,18 @@ function renderImportHistory() {
     row.className = "history-row";
     const details = document.createElement("div");
     const title = document.createElement("strong");
-    title.textContent = item.batchId;
+    title.textContent = item.submissionGroup
+      ? "Submission " + item.submissionGroup.slice(0, 8) + " · chunk " +
+        (item.chunkIndex || 1) + "/" + (item.chunkCount || 1)
+      : item.batchId;
     const timestamp = document.createElement("small");
     timestamp.textContent = new Date(item.submittedAt).toLocaleString();
     details.append(title, timestamp);
     const meta = document.createElement("p");
-    meta.textContent = item.lineCount.toLocaleString() + " source lines · SHA-256 " + item.sha256Prefix;
+    const first = Number.isSafeInteger(item.sourceIndexStart) ? item.sourceIndexStart : 1;
+    const last = Number.isSafeInteger(item.indexedItems) ? first + item.indexedItems - 1 : first;
+    meta.textContent = item.lineCount.toLocaleString() + " source lines · indexes #" +
+      first.toLocaleString() + "–" + last.toLocaleString() + " · SHA-256 " + item.sha256Prefix;
     const view = document.createElement("button");
     view.type = "button";
     view.className = "button button-secondary history-view-button";
@@ -338,14 +368,22 @@ $("import-history").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-batch-id]");
   if (button) loadBatchResult(button.dataset.batchId);
 });
-function recordImport(result, lineCount) {
+function recordImport(result, chunk, submissionGroup, chunkCount, payloadHash) {
   const record = {
     batchId: result.batchId,
     submittedAt: new Date().toISOString(),
-    lineCount,
-    sha256Prefix: String(result.sha256 || "").slice(0, 16)
+    lineCount: chunk.lineCount,
+    sha256Prefix: String(payloadHash || result.sha256 || "").slice(0, 16),
+    submissionGroup,
+    chunkIndex: chunk.chunkIndex,
+    chunkCount,
+    sourceIndexStart: chunk.sourceIndexStart,
+    indexedItems: chunk.indexedItems
   };
-  const history = [record, ...readImportHistory()].slice(0, 100);
+  const history = [
+    record,
+    ...readImportHistory().filter((item) => item.batchId !== record.batchId)
+  ].slice(0, 100);
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* Local history is optional. */ }
   renderImportHistory();
 }
@@ -355,6 +393,11 @@ $("connect").addEventListener("click", async () => {
   if (!token) { setConnection(false, "Enter the private intake token."); return; }
   try {
     await api("/api/health/latest");
+    const capabilities = await api("/api/intake/capabilities");
+    if (!capabilities.limits || !Number.isSafeInteger(capabilities.limits.maxChunkBytes)) {
+      throw new Error("intake_limits_unavailable");
+    }
+    intakeLimits = capabilities.limits;
     setConnection(true, "Connected · token held in tab memory");
     await refreshReport();
   } catch (error) {
@@ -366,8 +409,11 @@ playlistInput.addEventListener("input", () => { pendingSubmissionKey = null; ren
 $("playlist-file").addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
-  if (file.size > 2_000_000) {
-    $("submit-status").textContent = "File exceeds the 2 MB limit.";
+  const fileBudget = intakeLimits?.maxSubmissionBytes ?? 32 * 1024 * 1024;
+  if (file.size > fileBudget) {
+    $("submit-status").textContent = "File is larger than the current " +
+      (fileBudget / (1024 * 1024)).toFixed(0) +
+      " MiB per-submission safety budget. Split it into separate submissions; nothing was uploaded.";
     $("submit-status").classList.add("error");
     return;
   }
@@ -382,51 +428,85 @@ $("submit").addEventListener("click", async () => {
   submitButton.disabled = true;
   submitButton.textContent = "Submitting…";
   $("submit-status").classList.remove("error");
-  $("submit-status").textContent = "Preparing a short-lived direct R2 upload…";
   try {
     const rawText = playlistInput.value;
-    const payload = new TextEncoder().encode(rawText);
-    const payloadHash = await sha256Hex(payload);
-    const lineCount = currentPreview.lines;
+    const chunks = splitSubmissionIntoChunks(rawText, intakeLimits || {});
     pendingSubmissionKey ||= crypto.randomUUID();
-    const metadata = {
-      submissionKey: pendingSubmissionKey,
-      payloadBytes: payload.byteLength,
-      lineCount,
-      sha256: payloadHash
-    };
+    const submissionGroup = pendingSubmissionKey;
+    const history = readImportHistory();
 
-    const prepared = await api("/api/batches/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(metadata)
-    });
+    for (let index = 0; index < chunks.length; index++) {
+      const chunk = chunks[index];
+      const payload = new TextEncoder().encode(chunk.payload);
+      const payloadHash = await sha256Hex(payload);
+      const previouslyAccepted = history.find((item) =>
+        item.submissionGroup === submissionGroup &&
+        item.chunkIndex === chunk.chunkIndex &&
+        item.chunkCount === chunks.length &&
+        item.sha256Prefix === payloadHash.slice(0, 16)
+      );
+      if (previouslyAccepted) {
+        $("submit-status").textContent = "Resuming submission · chunk " +
+          (index + 1) + " of " + chunks.length + " already has a local accepted receipt.";
+        continue;
+      }
 
-    // Raw upstream URLs go directly from this browser to the exact incoming
-    // R2 object using a five-minute presigned PUT. They never enter the Worker.
-    const uploaded = await fetch(prepared.uploadUrl, {
-      method: "PUT",
-      mode: "cors",
-      cache: "no-store",
-      headers: {
-        "content-type": prepared.contentType,
-        "x-amz-meta-sha256": payloadHash
-      },
-      body: payload
-    });
-    if (!uploaded.ok) throw new Error("direct_upload_failed");
+      const metadata = {
+        submissionKey: submissionGroup + "-c" + chunk.chunkIndex,
+        submissionGroup,
+        chunkIndex: chunk.chunkIndex,
+        chunkCount: chunks.length,
+        sourceIndexStart: chunk.sourceIndexStart,
+        indexedItems: chunk.indexedItems,
+        payloadBytes: payload.byteLength,
+        lineCount: chunk.lineCount,
+        sha256: payloadHash
+      };
+      $("submit-status").textContent = "Uploading chunk " + (index + 1) +
+        " of " + chunks.length + " · original indexes #" +
+        chunk.sourceIndexStart.toLocaleString() + "–" +
+        (chunk.sourceIndexStart + chunk.indexedItems - 1).toLocaleString() + "…";
 
-    const committed = await api("/api/batches/commit", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-teclosync-batch-id": prepared.batchId
-      },
-      body: JSON.stringify(metadata)
-    });
-    $("submit-status").textContent = "Accepted · batch " + committed.batchId +
-      " · " + committed.lineCount.toLocaleString() + " source lines · SHA-256 " + payloadHash.slice(0, 16) + "…";
-    recordImport(committed, lineCount);
+      const prepared = await api("/api/batches/prepare", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(metadata)
+      });
+
+      // The browser sends the raw chunk directly to its exact, short-lived R2 URL.
+      const uploaded = await fetch(prepared.uploadUrl, {
+        method: "PUT",
+        mode: "cors",
+        cache: "no-store",
+        headers: {
+          "content-type": prepared.contentType,
+          "x-amz-meta-sha256": payloadHash
+        },
+        body: payload
+      });
+      if (!uploaded.ok) throw new Error("direct_upload_failed");
+
+      const committed = await api("/api/batches/commit", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-teclosync-batch-id": prepared.batchId
+        },
+        body: JSON.stringify(metadata)
+      });
+      recordImport(committed, chunk, submissionGroup, chunks.length, payloadHash);
+      history.push({
+        batchId: committed.batchId,
+        submissionGroup,
+        chunkIndex: chunk.chunkIndex,
+        chunkCount: chunks.length,
+        sha256Prefix: payloadHash.slice(0, 16)
+      });
+    }
+
+    $("submit-status").textContent = "Accepted · " + chunks.length +
+      " chunk(s) · " + currentPreview.unique.toLocaleString() +
+      " unique playlist source(s) · original indexes preserved across chunks.";
     playlistInput.value = "";
     $("playlist-file").value = "";
     $("file-name").textContent = "or paste URLs below";
@@ -436,7 +516,7 @@ $("submit").addEventListener("click", async () => {
   } catch (error) {
     $("submit-status").textContent = error.message === "unauthorized"
       ? "Token rejected. Check the intake token."
-      : "Submission failed. The same batch key is retained for a safe retry. Check upload CORS and the R2 signing configuration if direct upload is unavailable.";
+      : "Submission stopped. Any completed chunks remain accepted; the same submission group is retained for retry. Check Import History before retrying.";
     $("submit-status").classList.add("error");
   } finally {
     submitButton.textContent = "Submit batch ↗";

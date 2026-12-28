@@ -5,9 +5,9 @@ H0 is an authenticated PWA and Cloudflare Worker for adding playlist-source URL 
 ## GUI
 
 - **Overview:** shows latest counts-only health counters and published Teclosync playlist outputs.
-- **Add Playlists:** accepts pasted URL lists or .txt files, shows stable 1-based source indexes, and uploads source bytes directly from the browser to R2.
+- **Add Playlists:** accepts pasted URL lists or .txt files, shows a chunk plan, preserves stable 1-based source indexes across chunks, and uploads each bounded chunk directly from the browser to R2.
 - **Health Monitor:** reads the latest applied counts-only health report.
-- **Import History:** shows successful batch receipts stored locally in the current browser and offers per-batch indexed health results after an applied health run.
+- **Import History:** shows successful chunk receipts stored locally in the current browser, with original index ranges, and offers per-chunk indexed health results after an applied health run.
 
 The Overview reads the public teclosync-public/iptv/catalogue.json index directly from the browser. Output links are constructed only from each index row's validated releaseId, id and path. The GUI never uses the private health manifest to discover or construct published output links. A Copy control writes the validated published output URL using navigator.clipboard.writeText() and briefly displays Copied.
 
@@ -15,18 +15,20 @@ The Overview reads the public teclosync-public/iptv/catalogue.json index directl
 
 Raw upstream source URLs are never sent to the Worker.
 
-1. The browser validates and previews the selected text locally. Each distinct extracted URL gets a 1-based index. Invalid meaningful lines reserve an index; duplicates keep their own index; later entries are never renumbered. Multiple URLs on one line get consecutive indexes.
-2. The browser computes SHA-256, byte length and meaningful-line count locally.
-3. The authenticated Worker receives only a submission key, byte count, line count and SHA-256 digest. It does not receive source URLs or file content.
-4. The Worker returns a five-minute presigned PUT URL for exactly one generated object under telclosync/health/incoming/{batchId}.txt.
-5. The browser uploads the raw bytes directly to that R2 object, then calls the Worker commit endpoint with the same metadata.
-6. The Worker writes only incoming/{batchId}.meta.json as the final commit marker. It never reads the uploaded .txt object.
+1. The browser validates and previews the selected text locally. Each extracted URL gets a stable 1-based index. Invalid meaningful lines reserve an index; duplicates keep their own index; multiple URLs on one line get consecutive indexes.
+2. The browser reads the authenticated Worker's intake capabilities and creates sequential chunks. Each chunk is limited to 1,750,000 bytes, 4,500 meaningful lines and 9,000 indexed entries. A submission is limited to 32 MiB and 18 chunks. These limits are visible in the preview; an over-budget submission is not truncated and must be split explicitly.
+3. The browser computes SHA-256, byte length and meaningful-line count per chunk. Every chunk also carries its submission group, chunk position and original 1-based starting index.
+4. The authenticated Worker receives only metadata and validates the per-chunk safety envelope. It does not receive source URLs or file content.
+5. The Worker returns a five-minute presigned PUT URL for exactly one generated object under telclosync/health/incoming/{batchId}.txt.
+6. The browser uploads chunks sequentially, then calls the Worker commit endpoint for each chunk. Sequential uploads limit R2 request bursts and make partial progress visible. The same browser submission key is retained after a failure so already receipted chunks can be skipped on retry.
+7. The Worker writes only incoming/{batchId}.meta.json as the final commit marker. It never reads the uploaded .txt object. The health pipeline verifies the actual payload length, hash, line count and indexed-entry count before processing.
 
 The health pipeline independently verifies the payload hash, line count and playlist-body guard before probing or applying state. Client-side preview validation is a convenience, not a trust boundary.
 
 ## Worker and storage contract
 
-- POST /api/batches/prepare: validates metadata-only request fields and signs one exact incoming .txt PUT URL. No raw file bytes or source URLs are accepted.
+- GET /api/intake/capabilities: returns the authenticated, current per-chunk and per-submission safety envelope without reading or writing R2.
+- POST /api/batches/prepare: validates metadata-only request fields and signs one exact incoming .txt PUT URL. Chunked requests remain within the configured chunk, count and index limits. No raw file bytes or source URLs are accepted.
 - POST /api/batches/commit: writes only the incoming .meta.json marker after the browser reports a successful direct R2 upload.
 - GET /api/health/latest: reads the fixed reports/current.json pointer and the report object it names, returning an allowlist of aggregate counters.
 - GET /api/health/batches/{batchId}: accepts only generated h0- batch IDs and reads the corresponding counts-only reports/batches/{batchId}.json object. It returns 1-based indexes, status, safe reason codes, and optional integer entry counts. It does not read or list incoming objects.

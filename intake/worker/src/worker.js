@@ -1,7 +1,20 @@
 const encoder = new TextEncoder();
 const MAX_BYTES = 2_000_000;
 const MAX_LINES = 5_000;
+const MAX_CHUNK_BYTES = 1_750_000;
+const MAX_CHUNK_LINES = 4_500;
+const MAX_CHUNK_ITEMS = 9_000;
+const MAX_SUBMISSION_BYTES = 32 * 1024 * 1024;
+const MAX_SUBMISSION_CHUNKS = 18;
 const PRESIGN_SECONDS = 300;
+const INTAKE_LIMITS = Object.freeze({
+  maxChunkBytes: MAX_CHUNK_BYTES,
+  maxChunkLines: MAX_CHUNK_LINES,
+  maxChunkItems: MAX_CHUNK_ITEMS,
+  maxSubmissionBytes: MAX_SUBMISSION_BYTES,
+  maxChunks: MAX_SUBMISSION_CHUNKS,
+  previewItems: 200
+});
 const MAX_BATCH_RESULT_ITEMS = 10_000;
 const DEFAULT_PREFIX = "telclosync/health";
 const DEFAULT_PRODUCTION_PREFIX = "telclosync/state";
@@ -84,8 +97,9 @@ async function parseMetadataRequest(request) {
   if (declared > 8192) return { error: "request_too_large" };
   let input;
   try { input = await request.json(); } catch { return { error: "invalid_json" }; }
+  const optional = ["submissionGroup", "chunkIndex", "chunkCount", "sourceIndexStart", "indexedItems"];
   if (!input || typeof input !== "object" ||
-      Object.keys(input).some((key) => !["submissionKey", "payloadBytes", "lineCount", "sha256"].includes(key)) ||
+      Object.keys(input).some((key) => !["submissionKey", "payloadBytes", "lineCount", "sha256", ...optional].includes(key)) ||
       typeof input.submissionKey !== "string" ||
       !/^[A-Za-z0-9_-]{16,128}$/.test(input.submissionKey) ||
       !Number.isSafeInteger(input.payloadBytes) || input.payloadBytes < 1 || input.payloadBytes > MAX_BYTES ||
@@ -93,11 +107,35 @@ async function parseMetadataRequest(request) {
       typeof input.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(input.sha256)) {
     return { error: "invalid_metadata" };
   }
+
+  const isChunked = optional.some((field) => input[field] !== undefined);
+  if (isChunked) {
+    if (typeof input.submissionGroup !== "string" ||
+        !/^[A-Za-z0-9_-]{16,128}$/.test(input.submissionGroup) ||
+        !Number.isSafeInteger(input.chunkIndex) || input.chunkIndex < 1 ||
+        !Number.isSafeInteger(input.chunkCount) || input.chunkCount < 1 ||
+        input.chunkCount > MAX_SUBMISSION_CHUNKS || input.chunkIndex > input.chunkCount ||
+        !Number.isSafeInteger(input.sourceIndexStart) || input.sourceIndexStart < 1 ||
+        !Number.isSafeInteger(input.indexedItems) || input.indexedItems < 1 ||
+        input.indexedItems > MAX_CHUNK_ITEMS ||
+        input.sourceIndexStart > Number.MAX_SAFE_INTEGER - input.indexedItems ||
+        input.payloadBytes > MAX_CHUNK_BYTES || input.lineCount > MAX_CHUNK_LINES) {
+      return { error: "intake_chunk_limit_exceeded" };
+    }
+  }
+
   return {
     submissionKey: input.submissionKey,
     payloadBytes: input.payloadBytes,
     lineCount: input.lineCount,
-    sha256: input.sha256
+    sha256: input.sha256,
+    ...(isChunked ? {
+      submissionGroup: input.submissionGroup,
+      chunkIndex: input.chunkIndex,
+      chunkCount: input.chunkCount,
+      sourceIndexStart: input.sourceIndexStart,
+      indexedItems: input.indexedItems
+    } : {})
   };
 }
 
@@ -212,7 +250,15 @@ async function commitBatch(request, env) {
     schema: 1,
     batchId,
     count: metadata.lineCount,
-    sha256: metadata.sha256
+    sha256: metadata.sha256,
+    ...(metadata.submissionGroup ? {
+      submissionGroup: metadata.submissionGroup,
+      chunkIndex: metadata.chunkIndex,
+      chunkCount: metadata.chunkCount,
+      sourceIndexStart: metadata.sourceIndexStart,
+      indexedItems: metadata.indexedItems,
+      payloadBytes: metadata.payloadBytes
+    } : {})
   };
   try {
     // The browser has already uploaded the raw .txt directly to R2 using a
@@ -260,6 +306,13 @@ function safeBatchResult(report, requestedBatchId) {
     truncated: Array.isArray(report.items) && report.items.length > MAX_BATCH_RESULT_ITEMS,
     items
   };
+}
+
+async function intakeCapabilities(request, env) {
+  const auth = await authorized(request, env);
+  if (auth === "not_configured") return json({ error: "intake_not_configured" }, 503);
+  if (!auth) return json({ error: "unauthorized" }, 401);
+  return json({ limits: INTAKE_LIMITS });
 }
 
 async function latestHealth(request, env) {
@@ -320,6 +373,7 @@ async function batchHealth(request, env, batchId) {
 
 export async function handleRequest(request, env) {
   const url = new URL(request.url);
+  if (url.pathname === "/api/intake/capabilities" && request.method === "GET") return intakeCapabilities(request, env);
   if (url.pathname === "/api/batches/prepare" && request.method === "POST") return prepareBatch(request, env);
   if (url.pathname === "/api/batches/commit" && request.method === "POST") return commitBatch(request, env);
   if (url.pathname === "/api/health/latest" && request.method === "GET") return latestHealth(request, env);
