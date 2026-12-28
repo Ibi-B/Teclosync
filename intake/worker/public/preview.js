@@ -1,3 +1,5 @@
+const MAX_INDEXED_ITEMS = 10_000;
+
 function cleanLine(value) {
   return value.replace(/^[ \t\r\n\uFEFF]+|[ \t\r\n\uFEFF]+$/g, "");
 }
@@ -46,11 +48,16 @@ export function buildSubmissionPreview(text) {
   let unique = 0;
   let duplicates = 0;
   let badLines = 0;
+  let tooManyEntries = false;
 
   for (const line of meaningful) {
     const found = extractUrls(line);
     if (!found.length) {
       sourceIndex++;
+      if (sourceIndex > MAX_INDEXED_ITEMS) {
+        tooManyEntries = true;
+        break;
+      }
       badLines++;
       entries.push({ index: sourceIndex, status: "invalid", reasonCode: "no_valid_url" });
       continue;
@@ -58,6 +65,10 @@ export function buildSubmissionPreview(text) {
 
     for (const value of found) {
       sourceIndex++;
+      if (sourceIndex > MAX_INDEXED_ITEMS) {
+        tooManyEntries = true;
+        break;
+      }
       urls++;
       let key;
       try { key = normalizedUrlKey(value); } catch { key = value; }
@@ -70,6 +81,7 @@ export function buildSubmissionPreview(text) {
         entries.push({ index: sourceIndex, status: "ready", reasonCode: null });
       }
     }
+    if (tooManyEntries) break;
   }
 
   return {
@@ -80,7 +92,8 @@ export function buildSubmissionPreview(text) {
     badLines,
     bytes: rawBytes,
     playlistBody,
-    valid: !playlistBody && meaningful.length > 0 && meaningful.length <= 5000 && rawBytes <= 2_000_000,
+    tooManyEntries,
+    valid: !playlistBody && !tooManyEntries && meaningful.length > 0 && meaningful.length <= 5000 && rawBytes <= 2_000_000,
     entries
   };
 }
