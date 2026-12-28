@@ -11,7 +11,7 @@ from teclosync.public_export import (
     _is_redistributable_url,
 )
 
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'<>]+")
+_URL = re.compile(r"""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+""")
 
 
 def _urls(value):

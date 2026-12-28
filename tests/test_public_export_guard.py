@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from teclosync.public_export_guard import find_unsafe_public_urls
+from teclosync.public_export_guard import _urls, find_unsafe_public_urls
 
 
 class PublicExportGuardTests(unittest.TestCase):
@@ -60,6 +60,41 @@ class PublicExportGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             failures = find_unsafe_public_urls(Path(directory) / "missing")
         self.assertEqual(len(failures), 1)
+
+
+class UrlExtractionTests(unittest.TestCase):
+    def test_urls_are_extracted_whole_including_the_letter_s(self):
+        text = "see https://host.example/live/sassy-user/sassy-pass/99 now"
+        self.assertEqual(
+            list(_urls(text)),
+            ["https://host.example/live/sassy-user/sassy-pass/99"],
+        )
+
+    def test_urls_stop_at_whitespace_and_quotes(self):
+        text = 'tvg-logo="https://img.example/logo.png" https://cdn.example/a.m3u8 tail'
+        self.assertEqual(
+            list(_urls(text)),
+            ["https://img.example/logo.png", "https://cdn.example/a.m3u8"],
+        )
+
+    def test_query_parameters_are_kept_whole(self):
+        text = "https://cdn.example/s.m3u8?username=sam&password=sss"
+        self.assertEqual(list(_urls(text)), [text])
+
+    def test_rejects_query_credentials_in_a_playlist_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "iptv"
+            playlists = root / "releases" / "test" / "playlists"
+            playlists.mkdir(parents=True)
+            (playlists / "sample.m3u8").write_text(
+                "#EXTM3U\nhttps://cdn.example/s.m3u8?username=sam&password=sss\n",
+                encoding="utf-8",
+            )
+            (root / "catalogue.json").write_text('{"playlists":[]}', encoding="utf-8")
+            failures = find_unsafe_public_urls(root)
+        self.assertEqual(len(failures), 1)
+        self.assertNotIn("sassy", failures[0])
+        self.assertNotIn("sss", failures[0])
 
 
 if __name__ == "__main__":
