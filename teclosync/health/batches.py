@@ -37,7 +37,7 @@ TRAILING = ".,;:!?"
 
 def _clean(line: str) -> str:
     """Strip whitespace and any UTF-8 BOM (U+FEFF) from both ends of a line."""
-    return line.strip(" \\t\\r\\n\\ufeff")
+    return line.strip(" \t\r\n\ufeff")
 
 
 def extract_urls(line: str) -> list[str]:
