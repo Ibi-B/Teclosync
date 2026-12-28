@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "provider": "Teclosync",
-  "releaseId": "20261227T230629Z",
-  "generatedAt": "2026-12-27T23:08:00.408729+00:00",
+  "releaseId": "20261228T081013Z",
+  "generatedAt": "2026-12-28T08:11:51.204800+00:00",
   "playlistCount": 30,
-  "channelCount": 22755,
+  "channelCount": 22823,
   "categories": [
     {
       "id": "fast_tv",
@@ -51,60 +51,60 @@
       "name": "IPTV-Org Global",
       "category": "live_tv",
       "region": "",
-      "channelCount": 10761,
+      "channelCount": 10818,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/iptv-org-global.m3u8"
+      "path": "releases/20261228T081013Z/playlists/iptv-org-global.m3u8"
     },
     {
       "id": "iptv-org-sweden",
       "name": "IPTV-Org Sweden",
       "category": "live_tv",
       "region": "se",
-      "channelCount": 100,
+      "channelCount": 103,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/iptv-org-sweden.m3u8"
+      "path": "releases/20261228T081013Z/playlists/iptv-org-sweden.m3u8"
     },
     {
       "id": "iptv-org-movies",
       "name": "IPTV-Org Movies",
       "category": "live_tv",
       "region": "",
-      "channelCount": 697,
+      "channelCount": 701,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/iptv-org-movies.m3u8"
+      "path": "releases/20261228T081013Z/playlists/iptv-org-movies.m3u8"
     },
     {
       "id": "iptv-org-series",
       "name": "IPTV-Org Series",
       "category": "live_tv",
       "region": "",
-      "channelCount": 448,
+      "channelCount": 449,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/iptv-org-series.m3u8"
+      "path": "releases/20261228T081013Z/playlists/iptv-org-series.m3u8"
     },
     {
       "id": "iptv-org-classic",
       "name": "IPTV-Org Classic",
       "category": "live_tv",
       "region": "",
-      "channelCount": 84,
+      "channelCount": 85,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/iptv-org-classic.m3u8"
+      "path": "releases/20261228T081013Z/playlists/iptv-org-classic.m3u8"
     },
     {
       "id": "iptv-org-animation",
       "name": "IPTV-Org Animation",
       "category": "live_tv",
       "region": "",
-      "channelCount": 165,
+      "channelCount": 166,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/iptv-org-animation.m3u8"
+      "path": "releases/20261228T081013Z/playlists/iptv-org-animation.m3u8"
     },
     {
       "id": "free-tv-curated",
@@ -114,17 +114,17 @@
       "channelCount": 2055,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/free-tv-curated.m3u8"
+      "path": "releases/20261228T081013Z/playlists/free-tv-curated.m3u8"
     },
     {
       "id": "mjh-kodi-tv",
       "name": "Matt Huisman Kodi TV",
       "category": "live_tv",
       "region": "",
-      "channelCount": 281,
+      "channelCount": 282,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/mjh-kodi-tv.m3u8"
+      "path": "releases/20261228T081013Z/playlists/mjh-kodi-tv.m3u8"
     },
     {
       "id": "xumo-play",
@@ -134,7 +134,7 @@
       "channelCount": 444,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/xumo-play.m3u8"
+      "path": "releases/20261228T081013Z/playlists/xumo-play.m3u8"
     },
     {
       "id": "plex-us",
@@ -144,7 +144,7 @@
       "channelCount": 703,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/plex-us.m3u8"
+      "path": "releases/20261228T081013Z/playlists/plex-us.m3u8"
     },
     {
       "id": "samsung-tv-plus-us",
@@ -154,7 +154,7 @@
       "channelCount": 593,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/samsung-tv-plus-us.m3u8"
+      "path": "releases/20261228T081013Z/playlists/samsung-tv-plus-us.m3u8"
     },
     {
       "id": "roku-channel",
@@ -164,7 +164,7 @@
       "channelCount": 328,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/roku-channel.m3u8"
+      "path": "releases/20261228T081013Z/playlists/roku-channel.m3u8"
     },
     {
       "id": "amazon-fire-tv",
@@ -174,7 +174,7 @@
       "channelCount": 122,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/amazon-fire-tv.m3u8"
+      "path": "releases/20261228T081013Z/playlists/amazon-fire-tv.m3u8"
     },
     {
       "id": "cineverse",
@@ -184,7 +184,7 @@
       "channelCount": 29,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/cineverse.m3u8"
+      "path": "releases/20261228T081013Z/playlists/cineverse.m3u8"
     },
     {
       "id": "tcl-plus",
@@ -194,7 +194,7 @@
       "channelCount": 489,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/tcl-plus.m3u8"
+      "path": "releases/20261228T081013Z/playlists/tcl-plus.m3u8"
     },
     {
       "id": "tcl-channels",
@@ -204,7 +204,7 @@
       "channelCount": 593,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/tcl-channels.m3u8"
+      "path": "releases/20261228T081013Z/playlists/tcl-channels.m3u8"
     },
     {
       "id": "distro-tv",
@@ -214,7 +214,7 @@
       "channelCount": 336,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/distro-tv.m3u8"
+      "path": "releases/20261228T081013Z/playlists/distro-tv.m3u8"
     },
     {
       "id": "vizio-watchfree",
@@ -224,7 +224,7 @@
       "channelCount": 482,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/vizio-watchfree.m3u8"
+      "path": "releases/20261228T081013Z/playlists/vizio-watchfree.m3u8"
     },
     {
       "id": "localnow",
@@ -234,7 +234,7 @@
       "channelCount": 515,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/localnow.m3u8"
+      "path": "releases/20261228T081013Z/playlists/localnow.m3u8"
     },
     {
       "id": "vidaa-free-tv",
@@ -244,7 +244,7 @@
       "channelCount": 769,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/vidaa-free-tv.m3u8"
+      "path": "releases/20261228T081013Z/playlists/vidaa-free-tv.m3u8"
     },
     {
       "id": "whale-tv-plus",
@@ -254,7 +254,7 @@
       "channelCount": 360,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/whale-tv-plus.m3u8"
+      "path": "releases/20261228T081013Z/playlists/whale-tv-plus.m3u8"
     },
     {
       "id": "rakuten-tv-se",
@@ -264,7 +264,7 @@
       "channelCount": 170,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/rakuten-tv-se.m3u8"
+      "path": "releases/20261228T081013Z/playlists/rakuten-tv-se.m3u8"
     },
     {
       "id": "rakuten-tv-de",
@@ -274,7 +274,7 @@
       "channelCount": 159,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/rakuten-tv-de.m3u8"
+      "path": "releases/20261228T081013Z/playlists/rakuten-tv-de.m3u8"
     },
     {
       "id": "lg-channels-se",
@@ -284,7 +284,7 @@
       "channelCount": 207,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/lg-channels-se.m3u8"
+      "path": "releases/20261228T081013Z/playlists/lg-channels-se.m3u8"
     },
     {
       "id": "lg-channels-gb",
@@ -294,7 +294,7 @@
       "channelCount": 340,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/lg-channels-gb.m3u8"
+      "path": "releases/20261228T081013Z/playlists/lg-channels-gb.m3u8"
     },
     {
       "id": "samsung-nordics-se",
@@ -304,7 +304,7 @@
       "channelCount": 75,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/samsung-nordics-se.m3u8"
+      "path": "releases/20261228T081013Z/playlists/samsung-nordics-se.m3u8"
     },
     {
       "id": "samsung-nordics-dk",
@@ -314,7 +314,7 @@
       "channelCount": 20,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/samsung-nordics-dk.m3u8"
+      "path": "releases/20261228T081013Z/playlists/samsung-nordics-dk.m3u8"
     },
     {
       "id": "samsung-nordics-fi",
@@ -324,7 +324,7 @@
       "channelCount": 19,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/samsung-nordics-fi.m3u8"
+      "path": "releases/20261228T081013Z/playlists/samsung-nordics-fi.m3u8"
     },
     {
       "id": "orphanedfilms-vod",
@@ -334,7 +334,7 @@
       "channelCount": 1394,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/orphanedfilms-vod.m3u8"
+      "path": "releases/20261228T081013Z/playlists/orphanedfilms-vod.m3u8"
     },
     {
       "id": "freemoviesplus",
@@ -344,7 +344,7 @@
       "channelCount": 17,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20261227T230629Z/playlists/freemoviesplus.m3u8"
+      "path": "releases/20261228T081013Z/playlists/freemoviesplus.m3u8"
     }
   ]
 }
