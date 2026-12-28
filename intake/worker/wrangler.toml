@@ -6,6 +6,7 @@ workers_dev = true
 [vars]
 HEALTH_PREFIX = "telclosync/health"
 PRODUCTION_PREFIX = "telclosync/state"
+R2_BUCKET_NAME = "telclosync-state-store"
 
 [[r2_buckets]]
 binding = "HEALTH_BUCKET"

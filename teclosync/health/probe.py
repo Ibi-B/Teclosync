@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, math, os, random, threading, time, urllib.request
+import json, math, os, random, re, threading, time, urllib.request
 from collections import defaultdict
 from urllib.parse import urlsplit, urlunsplit, parse_qs
 
@@ -11,6 +11,8 @@ PLAYLIST_DEADLINE = 40
 MAX_SAMPLE = 10
 _locks: dict[str, threading.Semaphore] = defaultdict(lambda: threading.Semaphore(PER_HOST))
 _guard = threading.Lock()
+_URL_RE = re.compile(r"""https?://[^\s<>"'\[\]()]+""", re.IGNORECASE)
+_GROUP_RE = re.compile(r'group-title\s*=\s*"([^"]*)"', re.IGNORECASE)
 
 
 def _sem(host: str) -> threading.Semaphore:
@@ -68,8 +70,27 @@ def xtream_precheck(url: str) -> bool | None:
 
 
 def is_live(url: str) -> bool:
-    path = urlsplit(url).path
+    path = urlsplit(url).path.lower()
     return "/movie/" not in path and "/series/" not in path
+
+
+def classify_entry(url: str, extinf: str = "") -> str | None:
+    """Return 'live', 'vod', or None when the playlist does not expose a safe classification."""
+    path_segments = {part.lower() for part in urlsplit(url).path.split("/") if part}
+    if path_segments.intersection({"movie", "movies", "series", "vod", "film", "films"}):
+        return "vod"
+    if path_segments.intersection({"live", "tv", "channel", "channels"}):
+        return "live"
+
+    match = _GROUP_RE.search(extinf or "")
+    if match:
+        group = re.sub(r"[^a-z0-9]+", " ", match.group(1).lower()).split()
+        group_words = set(group)
+        if group_words.intersection({"movie", "movies", "series", "vod", "film", "films"}):
+            return "vod"
+        if group_words.intersection({"live", "tv", "channel", "channels", "news", "sports", "sport"}):
+            return "live"
+    return None
 
 
 def sample_live(lines, k: int = MAX_SAMPLE) -> list[str]:
@@ -98,24 +119,119 @@ def check_streams(streams: list[str], min_pass: float = 0.2, probe=probe_stream)
     return False
 
 
-def playlist_ok(url: str, min_pass: float = 0.2, probe=probe_stream) -> bool:
-    if xtream_precheck(url) is False:
-        return False
-    try:
-        with _sem(urlsplit(url).netloc), _open(url, TIMEOUT * 2) as r:
-            if "html" in r.headers.get("Content-Type", "").lower():
-                return False
-            total = 0
-            deadline = time.monotonic() + PLAYLIST_DEADLINE
+def _entry_urls(line: str) -> list[str]:
+    found = []
+    for match in _URL_RE.finditer(line):
+        value = match.group(0).rstrip(".,;:!?")
+        try:
+            parsed = urlsplit(value)
+            if parsed.scheme.lower() in ("http", "https") and parsed.hostname and value not in found:
+                found.append(value)
+        except ValueError:
+            continue
+    return found
 
-            def gen():
-                nonlocal total
-                for raw in r:
-                    total += len(raw)
-                    if total > MAX_PLAYLIST_BYTES or time.monotonic() > deadline:
-                        return
-                    yield raw
-            pool = sample_live(gen())
+
+def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict:
+    """Probe a playlist and return only safe status codes and counts-only entry metadata."""
+    if xtream_precheck(url) is False:
+        return {
+            "healthy": False, "reason_code": "xtream_auth_failed",
+            "total_entries": None, "channels": None, "vod": None,
+        }
+
+    entries = live = vod = 0
+    all_classified = True
+    complete = True
+    pool: list[str] = []
+    sampled_live = 0
+    total_bytes = 0
+    deadline = time.monotonic() + PLAYLIST_DEADLINE
+    current_extinf = ""
+
+    try:
+        with _sem(urlsplit(url).netloc), _open(url, TIMEOUT * 2) as response:
+            if "html" in response.headers.get("Content-Type", "").lower():
+                return {
+                    "healthy": False, "reason_code": "invalid_content",
+                    "total_entries": None, "channels": None, "vod": None,
+                }
+
+            for raw in response:
+                total_bytes += len(raw)
+                if total_bytes > MAX_PLAYLIST_BYTES:
+                    complete = False
+                    break
+                if time.monotonic() > deadline:
+                    complete = False
+                    break
+                line = raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else str(raw).strip()
+                if not line:
+                    continue
+                if line.upper().startswith("#EXTINF"):
+                    current_extinf = line
+                    continue
+                if line.startswith("#"):
+                    continue
+
+                urls = _entry_urls(line)
+                for stream_url in urls:
+                    entries += 1
+                    category = classify_entry(stream_url, current_extinf)
+                    if category == "live":
+                        live += 1
+                    elif category == "vod":
+                        vod += 1
+                    else:
+                        all_classified = False
+
+                    # Preserve the historical behavior: probe live and unclassified
+                    # entries, while excluding explicitly identified VOD records.
+                    if category != "vod":
+                        sampled_live += 1
+                        if len(pool) < MAX_SAMPLE:
+                            pool.append(stream_url)
+                        elif (slot := random.randrange(sampled_live)) < MAX_SAMPLE:
+                            pool[slot] = stream_url
+                current_extinf = ""
     except Exception:
-        return False
-    return bool(pool) and check_streams(pool, min_pass, probe)
+        return {
+            "healthy": False, "reason_code": "fetch_failed",
+            "total_entries": None, "channels": None, "vod": None,
+        }
+
+    total_count = entries if complete else None
+    classified_channels = live if complete and all_classified else None
+    classified_vod = vod if complete and all_classified else None
+
+    if entries == 0:
+        return {
+            "healthy": False, "reason_code": "scan_limited" if not complete else "empty_playlist",
+            "total_entries": total_count, "channels": None, "vod": None,
+        }
+    if not pool:
+        return {
+            "healthy": False, "reason_code": "scan_limited" if not complete else "no_live_entries",
+            "total_entries": total_count,
+            "channels": classified_channels,
+            "vod": classified_vod,
+        }
+    try:
+        ok = check_streams(pool, min_pass, probe)
+    except Exception:
+        return {
+            "healthy": False, "reason_code": "probe_error",
+            "total_entries": total_count, "channels": classified_channels, "vod": classified_vod,
+        }
+    return {
+        "healthy": bool(ok),
+        "reason_code": None if ok else "sample_failed",
+        "total_entries": total_count,
+        "channels": classified_channels,
+        "vod": classified_vod,
+    }
+
+
+def playlist_ok(url: str, min_pass: float = 0.2, probe=probe_stream) -> bool:
+    """Backward-compatible boolean interface."""
+    return bool(playlist_report(url, min_pass, probe).get("healthy"))

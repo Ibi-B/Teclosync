@@ -41,6 +41,10 @@ class BatchTests(unittest.TestCase):
             valid, invalid, uncommitted = read_incoming(s)
             self.assertEqual([b.batch_id for b in valid], ["a"])
             self.assertEqual(valid[0].bad_lines, 1)
+            self.assertEqual(
+                [(item.source_index, item.url is None) for item in valid[0].items],
+                [(1, False), (2, True), (3, False)],
+            )
             self.assertEqual(sorted(invalid), ["b", "c", "d"])
             s.put("incoming/inflight.txt", b"http://x.example/a\n")
             self.assertEqual(read_incoming(s)[2], ["inflight"])
@@ -198,16 +202,58 @@ class RunTests(unittest.TestCase):
             self.assertEqual(st.list_keys("incoming"), [])
             self.assertEqual(len(st.list_keys("processed")), 2)
             self.assertEqual(len(st.list_keys("rejected")), 2)
-            self.assertEqual(len(st.list_keys("reports")), 2)
+            self.assertEqual(len(st.list_keys("reports")), 4)
             self.assertNotIn("password", json.dumps(s))
-            self.assertNotIn("password", st.get(st.list_keys("reports")[0]).decode())
+            for report_key in st.list_keys("reports"):
+                report_bytes = st.get(report_key).decode()
+                self.assertNotIn("password", report_bytes)
+                self.assertNotIn("h1.example", report_bytes)
+            batch_report = json.loads(st.get("reports/batches/good.json"))
+            self.assertEqual([(item["index"], item["status"]) for item in batch_report["items"]], [(1, "healthy"), (2, "healthy")])
+            self.assertIsNone(batch_report["items"][0]["totalEntries"])
 
+    def test_batch_results_keep_indices_for_duplicate_and_invalid_items(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = LocalStore(d)
+            put_batch(st, "indexed", [U1, U1, "ftp://invalid.example/list", U2])
+            def classified(_url):
+                return {"healthy": True, "reason_code": None, "total_entries": 24, "channels": 20, "vod": 4}
+            code, summary = go(st, checker=classified)
+            self.assertEqual(code, 0)
+            report = summary["batchResults"][0]
+            self.assertEqual(report["batchId"], "indexed")
+            self.assertEqual(
+                [(item["index"], item["status"], item["reasonCode"]) for item in report["items"]],
+                [(1, "healthy", None), (2, "duplicate", "duplicate_in_batch"), (3, "invalid", "no_valid_url"), (4, "healthy", None)],
+            )
+            self.assertEqual((report["items"][0]["totalEntries"], report["items"][0]["channels"], report["items"][0]["vod"]), (24, 20, 4))
+            self.assertNotIn("https://", json.dumps(summary))
+
+    def test_apply_persists_per_batch_counts_only_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = LocalStore(d)
+            put_batch(st, "persisted", [U1, U2])
+            def classified(_url):
+                return {"healthy": True, "reason_code": None, "total_entries": 7, "channels": 7, "vod": 0}
+            code, summary = go(st, True, "--apply", checker=classified)
+            self.assertEqual(code, 0)
+            report = json.loads(st.get("reports/batches/persisted.json"))
+            self.assertEqual(report["schema"], 1)
+            self.assertEqual(report["batchId"], "persisted")
+            self.assertEqual([item["index"] for item in report["items"]], [1, 2])
+            self.assertTrue(all(item["status"] == "healthy" for item in report["items"]))
+            self.assertTrue(all(item["channels"] == 7 for item in report["items"]))
+            serialized = st.get("reports/batches/persisted.json").decode()
+            self.assertNotIn("h1.example", serialized)
+            self.assertNotIn("password", serialized)
     def test_deadline_defers_but_saves_pending(self):
         with tempfile.TemporaryDirectory() as d:
             st = LocalStore(d)
             put_batch(st, "a", [U1, U2, U3])
             code, s = go(st, True, "--apply", "--max-seconds", "0")
             self.assertEqual((s["checked"], s["deferred"], s["added"]), (0, 3, 3))
+            batch = s["batchResults"][0]
+            self.assertEqual([(item["index"], item["status"], item["reasonCode"]) for item in batch["items"]], [(1, "deferred", "time_budget"), (2, "deferred", "time_budget"), (3, "deferred", "time_budget")])
             led, man, _ = state.load(st)
             self.assertEqual(len(man), 3)
             self.assertTrue(all(e.state == "pending" for e in led.entries.values()))

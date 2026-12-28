@@ -19,68 +19,139 @@ class MemoryBucket {
   }
 }
 const TOKEN = "a-test-token-that-is-long-enough-123";
+const ACCOUNT_ID = "a".repeat(32);
 const env = () => ({
-  INTAKE_TOKEN: TOKEN, HEALTH_PREFIX: "telclosync/health", PRODUCTION_PREFIX: "telclosync/state",
-  HEALTH_BUCKET: new MemoryBucket(), ASSETS: { fetch: async () => new Response("app") }
+  INTAKE_TOKEN: TOKEN,
+  HEALTH_PREFIX: "telclosync/health",
+  PRODUCTION_PREFIX: "telclosync/state",
+  R2_ACCOUNT_ID: ACCOUNT_ID,
+  R2_ACCESS_KEY_ID: "TESTACCESSKEY",
+  R2_SECRET_ACCESS_KEY: "a-test-r2-secret-that-is-not-real",
+  R2_BUCKET_NAME: "telclosync-state-store",
+  HEALTH_BUCKET: new MemoryBucket(),
+  ASSETS: { fetch: async () => new Response("app") }
 });
-function post(body, token = TOKEN) {
-  return new Request("https://intake.example/api/batches", {
-    method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-    body: JSON.stringify(body)
+function request(path, body, method = "POST", token = TOKEN, extraHeaders = {}) {
+  return new Request("https://intake.example" + path, {
+    method,
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      ...extraHeaders
+    },
+    body: body === undefined ? undefined : JSON.stringify(body)
   });
+}
+async function sha256(value) {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+async function metadata() {
+  return {
+    submissionKey: "client-key-1234567890",
+    payloadBytes: 40,
+    lineCount: 2,
+    sha256: await sha256("opaque-payload-digest-fixture")
+  };
+}
+async function expectedBatchId(value) {
+  return "h0-" + (await sha256(value.submissionKey + "\n" + value.sha256)).slice(0, 32);
 }
 
 test("unauthenticated requests are rejected before storage", async () => {
   const bindings = env();
-  const response = await handleRequest(post({ submissionKey: "1234567890123456", text: "https://x.example/a" }, "wrong"), bindings);
+  const response = await handleRequest(request("/api/batches/prepare", await metadata(), "POST", "wrong"), bindings);
   assert.equal(response.status, 401);
   assert.equal(bindings.HEALTH_BUCKET.putCalls.length, 0);
+  assert.equal(bindings.HEALTH_BUCKET.getCalls.length, 0);
 });
 
-test("submission writes text first and metadata last with deterministic id", async () => {
+test("prepare returns a short-lived single-object presigned upload without reading or writing R2", async () => {
   const bindings = env();
-  const body = { submissionKey: "client-key-1234567890", text: "https://x.example/list.m3u\nhttps://y.example/get.php?username=u&password=p\n" };
-  const first = await handleRequest(post(body), bindings);
-  const firstData = await first.json();
-  assert.equal(first.status, 201);
-  assert.match(firstData.batchId, /^h0-[a-f0-9]{32}$/);
-  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, [
-    "telclosync/health/incoming/" + firstData.batchId + ".txt",
-    "telclosync/health/incoming/" + firstData.batchId + ".meta.json"
-  ]);
-  const metadata = JSON.parse(bindings.HEALTH_BUCKET.objects.get("telclosync/health/incoming/" + firstData.batchId + ".meta.json"));
-  assert.equal(metadata.schema, 1);
-  assert.equal(metadata.count, 2);
-  assert.equal(metadata.sha256, firstData.sha256);
-  bindings.HEALTH_BUCKET.putCalls.length = 0;
-  const second = await handleRequest(post(body), bindings);
-  assert.equal((await second.json()).batchId, firstData.batchId);
-  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, [
-    "telclosync/health/incoming/" + firstData.batchId + ".txt",
-    "telclosync/health/incoming/" + firstData.batchId + ".meta.json"
-  ]);
+  const input = await metadata();
+  const response = await handleRequest(request("/api/batches/prepare", input), bindings);
+  const result = await response.json();
+  const batchId = await expectedBatchId(input);
+  assert.equal(response.status, 200);
+  assert.equal(result.batchId, batchId);
+  assert.equal(result.uploadMethod, "PUT");
+  assert.equal(result.uploadExpiresIn, 300);
+  assert.equal(result.contentType, "text/plain; charset=utf-8");
+  const upload = new URL(result.uploadUrl);
+  assert.equal(upload.hostname, "telclosync-state-store." + ACCOUNT_ID + ".r2.cloudflarestorage.com");
+  assert.equal(upload.pathname, "/telclosync/health/incoming/" + batchId + ".txt");
+  assert.equal(upload.searchParams.get("X-Amz-Expires"), "300");
+  assert.equal(upload.searchParams.get("X-Amz-SignedHeaders"), "content-type;host;x-amz-meta-sha256");
+  assert.match(upload.searchParams.get("X-Amz-Signature"), /^[a-f0-9]{64}$/);
+  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, []);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
 });
 
-test("M3U channel bodies are rejected and never written", async () => {
+test("Worker refuses raw text fields and accepts only hashes and numeric metadata", async () => {
   const bindings = env();
-  const response = await handleRequest(post({
-    submissionKey: "client-key-1234567890",
-    text: "#EXTM3U\n#EXTINF:-1,Channel\nhttps://stream.example/1.ts\n"
+  const input = await metadata();
+  const response = await handleRequest(request("/api/batches/prepare", {
+    ...input,
+    text: "https://upstream-user:top-secret@provider.example/get.php?username=alice&password=hunter2"
   }), bindings);
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error, "playlist_body");
-  assert.equal(bindings.HEALTH_BUCKET.putCalls.length, 0);
+  assert.equal((await response.json()).error, "invalid_metadata");
+  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, []);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
 });
 
-test("line and byte limits are enforced", async () => {
+test("commit writes only the incoming metadata marker after the browser upload", async () => {
   const bindings = env();
-  const tooMany = Array.from({ length: 5001 }, (_, i) => "https://x.example/" + i).join("\n");
-  const response = await handleRequest(post({ submissionKey: "client-key-1234567890", text: tooMany }), bindings);
+  const input = await metadata();
+  const batchId = await expectedBatchId(input);
+  const response = await handleRequest(request(
+    "/api/batches/commit",
+    input,
+    "POST",
+    TOKEN,
+    { "x-teclosync-batch-id": batchId }
+  ), bindings);
+  const result = await response.json();
+  assert.equal(response.status, 201);
+  assert.equal(result.batchId, batchId);
+  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, [
+    "telclosync/health/incoming/" + batchId + ".meta.json"
+  ]);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
+  const marker = JSON.parse(bindings.HEALTH_BUCKET.objects.get(
+    "telclosync/health/incoming/" + batchId + ".meta.json"
+  ));
+  assert.equal(marker.schema, 1);
+  assert.equal(marker.count, input.lineCount);
+  assert.equal(marker.sha256, input.sha256);
+});
+
+test("commit marker rejects a mismatched batch ID", async () => {
+  const bindings = env();
+  const input = await metadata();
+  const response = await handleRequest(request(
+    "/api/batches/commit",
+    input,
+    "POST",
+    TOKEN,
+    { "x-teclosync-batch-id": "h0-" + "0".repeat(32) }
+  ), bindings);
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).error, "too_many_lines");
-  const huge = await handleRequest(post({ submissionKey: "client-key-1234567890", text: "x".repeat(2_000_001) }), bindings);
-  assert.equal(huge.status, 413);
-  assert.equal(bindings.HEALTH_BUCKET.putCalls.length, 0);
+  assert.equal((await response.json()).error, "batch_id_mismatch");
+  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, []);
+});
+
+test("metadata bounds and signing configuration are enforced", async () => {
+  const bindings = env();
+  const tooMany = await handleRequest(request("/api/batches/prepare", {
+    ...(await metadata()), lineCount: 5001
+  }), bindings);
+  assert.equal(tooMany.status, 400);
+  bindings.R2_SECRET_ACCESS_KEY = "";
+  const missingSigning = await handleRequest(request("/api/batches/prepare", await metadata()), bindings);
+  assert.equal(missingSigning.status, 503);
+  assert.equal((await missingSigning.json()).error, "upload_signing_not_configured");
+  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, []);
 });
 
 test("latest report exposes only allowlisted counts and fixed report keys", async () => {
@@ -90,12 +161,10 @@ test("latest report exposes only allowlisted counts and fixed report keys", asyn
   }));
   bindings.HEALTH_BUCKET.objects.set("telclosync/health/reports/20261228T010000Z-123.json", JSON.stringify({
     runId: "20261228T010000Z-123", ok: 12, failed: 2, active: 12, dryRun: false,
-    manifest: { "secret-url": "https://u:p@example.com" }
+    manifest: { "secret-url": "https://u:p@example.com" },
+    batchResults: [{ url: "https://source.example/secret" }]
   }));
-  const request = new Request("https://intake.example/api/health/latest", {
-    headers: { authorization: "Bearer " + TOKEN }
-  });
-  const response = await handleRequest(request, bindings);
+  const response = await handleRequest(request("/api/health/latest", undefined, "GET"), bindings);
   const result = await response.json();
   assert.equal(response.status, 200);
   assert.equal(result.summary.ok, 12);
@@ -103,60 +172,96 @@ test("latest report exposes only allowlisted counts and fixed report keys", asyn
   assert.equal("manifest" in result, false);
   assert.equal(JSON.stringify(result).includes("secret-url"), false);
   assert.equal(JSON.stringify(result).includes("https://u:p@example.com"), false);
+  assert.equal(JSON.stringify(result).includes("source.example"), false);
   assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, [
     "telclosync/health/reports/current.json",
     "telclosync/health/reports/20261228T010000Z-123.json"
   ]);
 });
 
-test("worker never reads incoming objects and has no catalogue, manifest or live-state endpoint", async () => {
+test("per-batch report returns indexed statuses and counts while dropping every unapproved field", async () => {
   const bindings = env();
-  const upstream = "https://upstream-user:top-secret@provider.example/get.php?username=alice&password=hunter2";
-  const accepted = await handleRequest(post({
-    submissionKey: "client-key-1234567890",
-    text: upstream
-  }), bindings);
-  const receipt = await accepted.text();
-  assert.equal(accepted.status, 201);
-  assert.doesNotMatch(receipt, /upstream-user|top-secret|provider\.example|alice|hunter2|get\.php/);
-  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
-  assert.ok(bindings.HEALTH_BUCKET.putCalls.every((key) => key.startsWith("telclosync/health/incoming/")));
+  const batchId = "h0-" + "1".repeat(32);
+  bindings.HEALTH_BUCKET.objects.set("telclosync/health/reports/batches/" + batchId + ".json", JSON.stringify({
+    schema: 1,
+    batchId,
+    runId: "20261228T010000Z-123",
+    updatedAt: "2026-12-28T01:00:00+00:00",
+    batchStatus: "processed",
+    privateManifest: { url: "https://upstream-user:secret@provider.example/list.m3u" },
+    items: [
+      { index: 1, status: "healthy", reasonCode: null, totalEntries: 45, channels: 40, vod: 5, url: "https://source.example/a", credentials: "secret" },
+      { index: 2, status: "failed", reasonCode: "sample_failed", url: "https://source.example/b" },
+      { index: 3, status: "duplicate", reasonCode: "duplicate_in_batch" },
+      { index: 4, status: "invalid", reasonCode: "no_valid_url" },
+      { index: 5, status: "deferred", reasonCode: "time_budget" },
+      { index: 6, status: "admin", reasonCode: "bad", secret: "drop" }
+    ]
+  }));
+  const response = await handleRequest(request("/api/health/batches/" + batchId, undefined, "GET"), bindings);
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.batchId, batchId);
+  assert.deepEqual(result.items.map((item) => [item.index, item.status]), [
+    [1, "healthy"], [2, "failed"], [3, "duplicate"], [4, "invalid"], [5, "deferred"]
+  ]);
+  assert.deepEqual(
+    [result.items[0].totalEntries, result.items[0].channels, result.items[0].vod],
+    [45, 40, 5]
+  );
+  assert.equal("totalEntries" in result.items[1], false);
+  assert.doesNotMatch(JSON.stringify(result), /provider\\.example|source\\.example|upstream-user|credentials|secret/);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, [
+    "telclosync/health/reports/batches/" + batchId + ".json"
+  ]);
+});
 
+test("invalid batch report IDs and absent reports never trigger object listing or arbitrary reads", async () => {
+  const bindings = env();
+  const invalid = await handleRequest(request("/api/health/batches/not-a-generated-id", undefined, "GET"), bindings);
+  assert.equal(invalid.status, 400);
+  const missing = await handleRequest(request("/api/health/batches/h0-" + "2".repeat(32), undefined, "GET"), bindings);
+  assert.equal(missing.status, 200);
+  assert.equal((await missing.json()).available, false);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, [
+    "telclosync/health/reports/batches/h0-" + "2".repeat(32) + ".json"
+  ]);
+});
+
+test("Worker never reads incoming objects and has no catalogue, manifest or live-state endpoint", async () => {
+  const bindings = env();
   for (const path of [
     "/api/catalogue",
     "/api/health/manifest",
     "/api/health/incoming",
     "/api/state/current",
-    "/api/state/manifest"
+    "/api/state/manifest",
+    "/api/batches"
   ]) {
-    const response = await handleRequest(new Request("https://intake.example" + path), bindings);
+    const response = await handleRequest(request(path, undefined, "GET"), bindings);
     assert.equal(response.status, 404, path);
   }
   assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
+  assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, []);
 });
 
-test("arbitrary API paths and unsupported methods are not exposed", async () => {
+test("unsupported methods are not exposed", async () => {
   const bindings = env();
-  const response = await handleRequest(new Request("https://intake.example/api/state/manifest"), bindings);
-  assert.equal(response.status, 404);
-  const method = await handleRequest(new Request("https://intake.example/api/batches", { method: "GET" }), bindings);
+  const method = await handleRequest(request("/api/batches/prepare", undefined, "GET"), bindings);
   assert.equal(method.status, 404);
 });
 
 test("health prefix cannot overlap production state", async () => {
   const bindings = env();
   bindings.HEALTH_PREFIX = "telclosync/state";
-  const response = await handleRequest(post({ submissionKey: "client-key-1234567890", text: "https://x.example/a" }), bindings);
+  const response = await handleRequest(request("/api/health/latest", undefined, "GET"), bindings);
   assert.equal(response.status, 500);
-  assert.equal(bindings.HEALTH_BUCKET.putCalls.length, 0);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
 });
 
 test("missing report is an authenticated empty state, not an auth failure", async () => {
   const bindings = env();
-  const request = new Request("https://intake.example/api/health/latest", {
-    headers: { authorization: "Bearer " + TOKEN }
-  });
-  const response = await handleRequest(request, bindings);
+  const response = await handleRequest(request("/api/health/latest", undefined, "GET"), bindings);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).available, false);
 });

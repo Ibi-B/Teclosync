@@ -103,6 +103,60 @@ class ProbeTests(unittest.TestCase):
     def test_precheck_ignores_non_xtream(self):
         self.assertIsNone(probe.xtream_precheck("http://a.example/list.m3u"))
 
+    def test_classify_entry_uses_only_clear_path_or_group_signals(self):
+        self.assertEqual(probe.classify_entry("https://cdn.example/live/1.ts"), "live")
+        self.assertEqual(probe.classify_entry("https://cdn.example/movie/1.mp4"), "vod")
+        self.assertEqual(probe.classify_entry("https://cdn.example/item/1.m3u8", '#EXTINF:-1 group-title="Movies",Film'), "vod")
+        self.assertEqual(probe.classify_entry("https://cdn.example/item/1.m3u8", '#EXTINF:-1 group-title="News",News'), "live")
+        self.assertIsNone(probe.classify_entry("https://cdn.example/item/1.m3u8"))
+
+    def _playlist_report(self, body, stream_probe=lambda _: True):
+        import io
+        from unittest import mock
+        class Response(io.BytesIO):
+            headers = {"Content-Type": "application/x-mpegURL"}
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+        with mock.patch.object(probe, "_open", side_effect=lambda *args, **kwargs: Response(body)), mock.patch.object(probe, "xtream_precheck", return_value=None):
+            return probe.playlist_report("https://cdn.example/catalogue.m3u", probe=stream_probe)
+
+    def test_playlist_report_returns_counts_when_all_entries_are_classifiable(self):
+        body = ("\n".join([
+            "#EXTM3U",
+            '#EXTINF:-1 group-title="News",Live channel',
+            "https://cdn.example/live/1.ts",
+            '#EXTINF:-1 group-title="Movies",Film',
+            "https://cdn.example/movie/2.mp4",
+        ]) + "\n").encode()
+        result = self._playlist_report(body)
+        self.assertEqual(result, {
+            "healthy": True, "reason_code": None,
+            "total_entries": 2, "channels": 1, "vod": 1,
+        })
+
+    def test_playlist_report_uses_null_category_counts_when_not_classifiable(self):
+        body = "\n".join([
+            "#EXTM3U",
+            "#EXTINF:-1,Unknown",
+            "https://cdn.example/item/1.bin",
+        ]).encode()
+        result = self._playlist_report(body)
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["total_entries"], 1)
+        self.assertIsNone(result["channels"])
+        self.assertIsNone(result["vod"])
+
+    def test_playlist_report_failure_has_safe_reason_code_and_counts_only(self):
+        body = "\n".join([
+            "#EXTM3U",
+            '#EXTINF:-1 group-title="News",Live',
+            "https://cdn.example/live/1.ts",
+        ]).encode()
+        result = self._playlist_report(body, stream_probe=lambda _: False)
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["reason_code"], "sample_failed")
+        self.assertEqual((result["total_entries"], result["channels"], result["vod"]), (1, 1, 0))
+        self.assertNotIn("cdn.example", json.dumps(result))
 
 if __name__ == "__main__":
     unittest.main()
