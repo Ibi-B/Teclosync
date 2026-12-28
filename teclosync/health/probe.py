@@ -206,18 +206,15 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
 
     if entries == 0:
         return {
-            "healthy": False, "reason_code": "empty_playlist",
-            "total_entries": total_count, "channels": classified_channels, "vod": classified_vod,
+            "healthy": False, "reason_code": "scan_limited" if not complete else "empty_playlist",
+            "total_entries": total_count, "channels": None, "vod": None,
         }
     if not pool:
         return {
-            "healthy": False, "reason_code": "no_live_entries",
-            "total_entries": total_count, "channels": classified_channels, "vod": classified_vod,
-        }
-    if not complete and not pool:
-        return {
-            "healthy": False, "reason_code": "scan_limited",
-            "total_entries": None, "channels": None, "vod": None,
+            "healthy": False, "reason_code": "scan_limited" if not complete else "no_live_entries",
+            "total_entries": total_count,
+            "channels": classified_channels,
+            "vod": classified_vod,
         }
     try:
         ok = check_streams(pool, min_pass, probe)
