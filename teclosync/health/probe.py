@@ -20,6 +20,10 @@ try:
     HOST_BACKOFF_SECONDS = max(1.0, min(900.0, float(os.environ.get("TECLOSYNC_HEALTH_HOST_BACKOFF_SECONDS", "60"))))
 except ValueError:
     HOST_BACKOFF_SECONDS = 60.0
+try:
+    HOST_MAX_INLINE_WAIT_SECONDS = max(1.0, min(60.0, float(os.environ.get("TECLOSYNC_HEALTH_HOST_MAX_INLINE_WAIT_SECONDS", "10"))))
+except ValueError:
+    HOST_MAX_INLINE_WAIT_SECONDS = 10.0
 _locks: dict[str, threading.Semaphore] = defaultdict(lambda: threading.Semaphore(PER_HOST))
 _host_rates: dict[str, dict] = {}
 _guard = threading.Lock()
@@ -29,6 +33,18 @@ _GROUP_RE = re.compile(r'group-title\s*=\s*"([^"]*)"', re.IGNORECASE)
 
 class HostRateLimited(Exception):
     """The upstream explicitly throttled a request; retry without failing the source."""
+
+
+def _host_key(url: str) -> str:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").rstrip(".").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = 443 if parsed.scheme.lower() == "https" else 80 if parsed.scheme.lower() == "http" else None
+    return f"{hostname}:{port}" if port is not None else hostname
 
 
 def _sem(host: str) -> threading.Semaphore:
@@ -90,6 +106,10 @@ def _wait_for_host_slot(host: str) -> None:
             if delay <= 0:
                 state["next_request"] = now + HOST_MIN_INTERVAL_SECONDS
                 return
+        # Short queues are handled in-process. Longer provider cooldowns are
+        # deferred to the next durable health run instead of parking a worker.
+        if delay > HOST_MAX_INLINE_WAIT_SECONDS:
+            raise HostRateLimited("host cooldown exceeds this run's inline wait budget")
         # Re-check after sleeping: another in-flight request may have extended
         # the host cooldown with a new Retry-After response.
         time.sleep(delay)
@@ -97,7 +117,7 @@ def _wait_for_host_slot(host: str) -> None:
 
 class _RateLimitedRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        host = urlsplit(newurl).netloc.lower()
+        host = _host_key(newurl)
         if host:
             _wait_for_host_slot(host)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -132,7 +152,7 @@ def _defer_host(host: str, seconds: float) -> None:
 
 
 def _open(url: str, timeout: float = TIMEOUT):
-    host = urlsplit(url).netloc.lower()
+    host = _host_key(url)
     _wait_for_host_slot(host)
     try:
         return _rate_limited_urlopen(
@@ -143,8 +163,7 @@ def _open(url: str, timeout: float = TIMEOUT):
         if error.code == 429:
             retry_after = error.headers.get("Retry-After") if error.headers else None
             throttled_url = getattr(error, "url", url)
-            throttled_host = urlsplit(throttled_url).netloc.lower() or host
-            _defer_host(throttled_host, _retry_after_seconds(retry_after))
+            _defer_host(_host_key(throttled_url), _retry_after_seconds(retry_after))
             raise HostRateLimited("upstream rate limited the request") from error
         raise
 
@@ -164,7 +183,7 @@ def valid_stream(head: bytes, content_type: str = "") -> bool:
 
 
 def probe_stream(url: str) -> bool | None:
-    with _sem(urlsplit(url).netloc):
+    with _sem(_host_key(url)):
         try:
             with _open(url) as r:
                 return valid_stream(r.read(4096), r.headers.get("Content-Type", ""))
@@ -182,7 +201,7 @@ def xtream_precheck(url: str) -> bool | None:
     api = urlunsplit((p.scheme, p.netloc, p.path[:-7] + "player_api.php",
                       f"username={q['username'][0]}&password={q['password'][0]}", ""))
     try:
-        with _sem(p.netloc), _open(api, TIMEOUT * 2) as r:
+        with _sem(_host_key(api)), _open(api, TIMEOUT * 2) as r:
             info = json.loads(r.read(200_000))["user_info"]
     except HostRateLimited:
         raise
@@ -328,7 +347,7 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
     current_extinf = ""
 
     try:
-        with _sem(urlsplit(url).netloc), _open(url, TIMEOUT * 2) as response:
+        with _sem(_host_key(url)), _open(url, TIMEOUT * 2) as response:
             if "html" in response.headers.get("Content-Type", "").lower():
                 return {
                     "healthy": False, "reason_code": "invalid_content",

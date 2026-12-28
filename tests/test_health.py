@@ -119,12 +119,12 @@ class ProbeTests(unittest.TestCase):
         error = urllib.error.HTTPError(
             "https://rate-limit-test.example/list.m3u", 429, "Too Many Requests", headers, None
         )
-        with m.patch.object(probe, "_wait_for_host_slot"), \
-             m.patch.object(probe, "_rate_limited_urlopen", side_effect=error), \
-             m.patch.object(probe.time, "monotonic", return_value=100.0):
-            with self.assertRaises(probe.HostRateLimited):
-                probe._open("https://rate-limit-test.example/list.m3u")
-        self.assertEqual(probe._host_rate("rate-limit-test.example")["blocked_until"], 105.0)
+        with m.patch.object(probe, "_wait_for_host_slot"):
+            with m.patch.object(probe, "_rate_limited_urlopen", side_effect=error):
+                with m.patch.object(probe.time, "monotonic", return_value=100.0):
+                    with self.assertRaises(probe.HostRateLimited):
+                        probe._open("https://rate-limit-test.example/list.m3u")
+        self.assertEqual(probe._host_rate("rate-limit-test.example:443")["blocked_until"], 105.0)
 
     def test_host_requests_are_spaced(self):
         import unittest.mock as m
@@ -132,21 +132,21 @@ class ProbeTests(unittest.TestCase):
         state = probe._host_rate(host)
         state["next_request"] = 0.0
         state["blocked_until"] = 0.0
-        with m.patch.object(probe.time, "monotonic", side_effect=[100.0, 100.0, 101.0]), \
-             m.patch.object(probe.time, "sleep") as sleep:
-            probe._wait_for_host_slot(host)
-            probe._wait_for_host_slot(host)
+        with m.patch.object(probe.time, "monotonic", side_effect=[100.0, 100.0, 101.0]):
+            with m.patch.object(probe.time, "sleep") as sleep:
+                probe._wait_for_host_slot(host)
+                probe._wait_for_host_slot(host)
         sleep.assert_called_once_with(probe.HOST_MIN_INTERVAL_SECONDS)
 
 
     def test_persisted_host_cooldown_is_restored_between_runs(self):
         import unittest.mock as m
         host = "restore-cooldown.example"
-        with m.patch.object(probe.time, "time", return_value=100.0), \
-             m.patch.object(probe.time, "monotonic", return_value=50.0):
-            probe.restore_host_backoff({host: 110.0})
-            self.assertEqual(probe._host_rate(host)["blocked_until"], 60.0)
-            self.assertEqual(probe.host_backoff_snapshot(), {host: 110.0})
+        with m.patch.object(probe.time, "time", return_value=100.0):
+            with m.patch.object(probe.time, "monotonic", return_value=50.0):
+                probe.restore_host_backoff({host: 110.0})
+                self.assertEqual(probe._host_rate(host)["blocked_until"], 60.0)
+                self.assertEqual(probe.host_backoff_snapshot().get(host), 110.0)
 
     def test_redirect_destination_also_observes_host_spacing(self):
         import io, unittest.mock as m, urllib.request
@@ -157,7 +157,27 @@ class ProbeTests(unittest.TestCase):
                 request, io.BytesIO(), 302, "Found", {}, "https://redirect-target.example/list.m3u"
             )
         self.assertIsNotNone(redirected)
-        wait.assert_called_once_with("redirect-target.example")
+        wait.assert_called_once_with("redirect-target.example:443")
+
+
+
+    def test_long_persisted_cooldown_defers_instead_of_waiting_for_full_retry_after(self):
+        import unittest.mock as m
+        host = "long-wait-test.example"
+        state = probe._host_rate(host)
+        state["blocked_until"] = time.monotonic() + 120.0
+        with self.assertRaises(probe.HostRateLimited):
+            probe._wait_for_host_slot(host)
+
+    def test_host_key_ignores_credentials_and_normalizes_default_ports(self):
+        self.assertEqual(
+            probe._host_key("http://user:one@provider.example/list.m3u"),
+            probe._host_key("http://other:two@provider.example:80/list.m3u"),
+        )
+        self.assertEqual(
+            probe._host_key("https://provider.example/list.m3u"),
+            probe._host_key("https://provider.example:443/list.m3u"),
+        )
 
 
 

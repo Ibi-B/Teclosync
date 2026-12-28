@@ -85,6 +85,10 @@ def _item_result(index, status, reason=None, probe_result=None, reused=False):
         "reasonCode": reason if reason in SAFE_REASON_CODES else None,
     }
     if probe_result:
+        if status == "healthy":
+            item["totalEntries"] = probe_result.get("totalEntries")
+            item["channels"] = probe_result.get("channels")
+            item["vod"] = probe_result.get("vod")
         for output, source in (
             ("totalEntries", "totalEntries"),
             ("channels", "channels"),
