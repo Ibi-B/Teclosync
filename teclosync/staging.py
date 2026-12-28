@@ -366,6 +366,26 @@ class StagingDatabase:
                 del record['provenance_json']
                 yield record
 
+    def iter_sources_with_channels(self):
+        """Yield every source that still has retained channel rows."""
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                '''SELECT s.source_id, s.name, s.category, s.format, s.url,
+                          s.min_records, s.timeout_seconds, COUNT(c.channel_key) AS channel_count
+                   FROM sources AS s
+                   INNER JOIN channels AS c ON c.source_id = s.source_id
+                   GROUP BY s.source_id, s.name, s.category, s.format, s.url,
+                            s.min_records, s.timeout_seconds
+                   ORDER BY s.source_id'''
+            )
+            for row in rows:
+                source = dict(row)
+                source['id'] = source.pop('source_id')
+                source.pop('channel_count', None)
+                source.update({'enabled': False, 'status': 'validated'})
+                yield source
+
     def source_channel_count(self, source_id):
         with closing(self._connect()) as connection:
             return connection.execute(
