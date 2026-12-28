@@ -109,7 +109,7 @@ def read_catalogue(s3, bucket, prefix, release_id):
 
 def run():
     bucket = required_env("TECLOSYNC_S3_BUCKET")
-    prefix = os.environ.get("TECLOSYNC_PRIVATE_PREFIX", "private").strip("/")
+    prefix = (os.environ.get("TECLOSYNC_PRIVATE_PREFIX") or "private").strip("/")
     state_prefix = os.environ.get("TECLOSYNC_S3_PREFIX", "").strip("/")
     if not PREFIX_RE.fullmatch(prefix):
         raise RuntimeError("private_prefix_invalid")
