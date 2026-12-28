@@ -10,7 +10,7 @@ test("source indexes remain stable across duplicates and invalid lines", () => {
     "https://provider.example/a.m3u",
     "not-a-url",
     "https://provider.example/b.m3u"
-  ].join("\\n"));
+  ].join("\n"));
 
   assert.deepEqual(preview.entries, [
     { index: 1, status: "ready", reasonCode: null },
@@ -27,7 +27,7 @@ test("normalized equivalent URLs are marked duplicate but retain their own index
   const preview = buildSubmissionPreview([
     "HTTP://Example.test:80/list.m3u?password=p&username=u#first",
     "http://example.test/list.m3u?username=u&password=p#second"
-  ].join("\\n"));
+  ].join("\n"));
   assert.deepEqual(preview.entries.map((entry) => [entry.index, entry.status]), [
     [1, "ready"], [2, "duplicate"]
   ]);
@@ -37,21 +37,21 @@ test("multiple URLs in a line receive consecutive indexes and within-line duplic
   const preview = buildSubmissionPreview([
     "https://one.example/list.m3u https://two.example/list.m3u https://one.example/list.m3u",
     "invalid"
-  ].join("\\n"));
+  ].join("\n"));
   assert.deepEqual(preview.entries.map((entry) => [entry.index, entry.status]), [
     [1, "ready"], [2, "ready"], [3, "invalid"]
   ]);
 });
 
 test("preview output contains no raw source URLs or credentials", () => {
-  const preview = buildSubmissionPreview(secret + "\\nnot-a-url");
+  const preview = buildSubmissionPreview(secret + "\nnot-a-url");
   const renderedModel = JSON.stringify(preview);
-  assert.doesNotMatch(renderedModel, /upstream-user|top-secret|provider\\.example|alice|hunter2|get\\.php/);
+  assert.doesNotMatch(renderedModel, /upstream-user|top-secret|provider\.example|alice|hunter2|get\.php/);
   assert.deepEqual(preview.entries.map((entry) => entry.index), [1, 2]);
 });
 
 test("M3U bodies remain invalid before submission", () => {
-  const preview = buildSubmissionPreview("#EXTM3U\\n#EXTINF:-1,Channel\\nhttps://stream.example/1.ts");
+  const preview = buildSubmissionPreview("#EXTM3U\n#EXTINF:-1,Channel\nhttps://stream.example/1.ts");
   assert.equal(preview.playlistBody, true);
   assert.equal(preview.valid, false);
 });
