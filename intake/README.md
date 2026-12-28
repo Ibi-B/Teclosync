@@ -54,15 +54,24 @@ Applied health runs write small per-batch reports under reports/batches/{batchId
 
 The Worker uses its R2 binding for the commit marker and counts-only reports. It also needs a bucket-scoped R2 API key with **Object Write** permission for the presigned upload URL. It does not need Object Read or List permission on that signing key.
 
-After the PR is merged, configure these Worker secrets without pasting them into chat:
+### GitHub Actions secrets for deployment
 
-    cd intake/worker
-    npx wrangler secret put INTAKE_TOKEN
-    npx wrangler secret put R2_ACCOUNT_ID
-    npx wrangler secret put R2_ACCESS_KEY_ID
-    npx wrangler secret put R2_SECRET_ACCESS_KEY
+Add these six **repository Actions secrets** in GitHub under **Settings → Secrets and variables → Actions**. The manual deployment workflow reads these values, validates that none are blank, deploys the Worker, and synchronizes the four runtime secrets to Cloudflare.
 
-R2_ACCOUNT_ID is the Cloudflare account ID; the other two values are the bucket-scoped R2 S3 access key ID and secret access key. Keep them as Worker secrets. Do not commit any of them.
+| GitHub Actions secret | Value |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token used by Wrangler to deploy the Worker and manage its secrets. |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID that owns the Worker. |
+| `INTAKE_TOKEN` | Random bearer token that users enter in the GUI to authenticate intake API requests. |
+| `R2_ACCOUNT_ID` | The same Cloudflare account ID, supplied to the Worker as a runtime secret for its R2 S3 endpoint. |
+| `R2_ACCESS_KEY_ID` | Bucket-scoped R2 S3 access key ID. |
+| `R2_SECRET_ACCESS_KEY` | Corresponding bucket-scoped R2 S3 secret access key. |
+
+`CLOUDFLARE_ACCOUNT_ID` and `R2_ACCOUNT_ID` should contain the same account ID. They are separate GitHub secret names because one is used by Wrangler and the other is injected into the Worker's runtime environment.
+
+For the first deployment, create an account-owned Cloudflare API token with the **Workers Admin** permission at the account scope, because the Worker does not exist yet. After the Worker has been created, you can rotate that token to the narrower **Editor** permission scoped to the individual `teclosync-health-intake` Worker. The same Worker permission covers deploying code and managing the Worker's secrets; deploying the R2 binding does not require separate R2 object permissions.
+
+The R2 S3 key is separate from the Cloudflare API token. Keep it bucket-scoped with **Object Write** permission for the direct browser-to-R2 upload path. The Worker does not need Object Read or List permission on this signing key. Never commit or paste any of these values into source files or chat.
 
 ### Configure bucket CORS
 
@@ -84,12 +93,15 @@ Replace the origin with the actual Worker URL after deployment. Add localhost:87
 
 ## Deploy and access the GUI
 
-The Worker is not deployed automatically. After merging this PR and configuring the secrets and CORS rule:
+Deployment is **manual only**. After this PR is merged and the six GitHub Actions secrets plus the R2 CORS rule are configured:
 
-    cd intake/worker
-    npx wrangler deploy
+1. Open the repository's **Actions** tab.
+2. Select **Deploy Teclosync intake Worker**.
+3. Click **Run workflow**, make sure the branch is `main`, and start the run.
 
-Wrangler prints the deployed workers.dev URL. Open that URL in your browser, select **Add Playlists**, enter the INTAKE_TOKEN secret and press **Connect**. The Overview loads the public published catalogue and Copy buttons. Use Add Playlists to paste a source list or upload a .txt file; the preview shows each candidate as #1, #2, etc. without displaying the source URL.
+The workflow has only the `workflow_dispatch` trigger. It rejects any dispatch whose ref is not `refs/heads/main`, checks that all six secrets are present before contacting Cloudflare, bootstraps the Worker on its first run, synchronizes the four runtime secrets as one bulk update, and then deploys the current Worker code. The resulting workers.dev URL is added to the Actions run summary (and appears in Wrangler output). It does not submit playlist batches or modify catalogue, health, or production R2 data.
+
+Open the reported Worker URL in your browser, select **Add Playlists**, enter the `INTAKE_TOKEN` value and press **Connect**. The Overview loads the public published catalogue and Copy buttons. Use Add Playlists to paste a source list or upload a .txt file; the preview shows each candidate as #1, #2, etc. without displaying the source URL.
 
 For a first test, submit a small batch and run the Teclosync health workflow in its default dry-run mode. Inspect the indexed batchResults in that GitHub Actions run's Summary; the dry run does not write state or reports to R2. After reviewing those results, an explicitly applied health run publishes per-batch reports, and **Import History > View results** displays the indexed statuses and entry counts in the GUI.
 
