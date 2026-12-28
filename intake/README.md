@@ -56,7 +56,7 @@ The Worker uses its R2 binding for the commit marker and counts-only reports. It
 
 ### GitHub Actions secrets for deployment
 
-Add these six **repository Actions secrets** in GitHub under **Settings → Secrets and variables → Actions**. The manual deployment workflow reads these values, validates that none are blank, deploys the Worker, and synchronizes the four runtime secrets to Cloudflare.
+Add these six **repository Actions secrets** in GitHub under **Settings → Secrets and variables → Actions**. The manual deployment workflow reads these values, validates that none are blank, deploys the Worker, and maps the existing Teclosync S3 credentials to the Worker's runtime names `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
 
 | GitHub Actions secret | Value |
 | --- | --- |
@@ -64,14 +64,14 @@ Add these six **repository Actions secrets** in GitHub under **Settings → Secr
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID that owns the Worker. |
 | `INTAKE_TOKEN` | Random bearer token that users enter in the GUI to authenticate intake API requests. |
 | `R2_ACCOUNT_ID` | The same Cloudflare account ID, supplied to the Worker as a runtime secret for its R2 S3 endpoint. |
-| `R2_ACCESS_KEY_ID` | Bucket-scoped R2 S3 access key ID. |
-| `R2_SECRET_ACCESS_KEY` | Corresponding bucket-scoped R2 S3 secret access key. |
+| `TECLOSYNC_S3_ACCESS_KEY_ID` | Existing bucket-scoped Teclosync R2 S3 access key ID. |
+| `TECLOSYNC_S3_SECRET_ACCESS_KEY` | Existing matching Teclosync R2 S3 secret access key. |
 
 `CLOUDFLARE_ACCOUNT_ID` and `R2_ACCOUNT_ID` should contain the same account ID. They are separate GitHub secret names because one is used by Wrangler and the other is injected into the Worker's runtime environment.
 
 For the first deployment, create an account-owned Cloudflare API token with the **Workers Admin** permission at the account scope, because the Worker does not exist yet. After the Worker has been created, you can rotate that token to the narrower **Editor** permission scoped to the individual `teclosync-health-intake` Worker. The same Worker permission covers deploying code and managing the Worker's secrets; deploying the R2 binding does not require separate R2 object permissions.
 
-The R2 S3 key is separate from the Cloudflare API token. Keep it bucket-scoped with **Object Write** permission for the direct browser-to-R2 upload path. The Worker does not need Object Read or List permission on this signing key. Never commit or paste any of these values into source files or chat.
+The R2 S3 key is separate from the Cloudflare API token. Reuse the existing `TECLOSYNC_S3_ACCESS_KEY_ID` and `TECLOSYNC_S3_SECRET_ACCESS_KEY` credentials already configured for Teclosync work, provided they remain scoped to `telclosync-state-store` with the permissions required for the presigned upload path. The workflow maps them to the Worker's expected runtime names; no duplicate `R2_ACCESS_KEY_ID` or `R2_SECRET_ACCESS_KEY` GitHub secrets are needed. Never commit or paste any of these values into source files or chat.
 
 ### Configure bucket CORS
 
