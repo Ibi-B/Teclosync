@@ -7,7 +7,7 @@ let pendingSubmissionKey = null;
 let currentPreview = null;
 
 function cleanLine(value) {
-  return value.trim().replace(/^\uFEFF+|\uFEFF+$/g, "");
+  return value.replace(/^[ \t\r\n\uFEFF]+|[ \t\r\n\uFEFF]+$/g, "");
 }
 function extractUrls(line) {
   const matches = line.match(/https?:\/\/[^\s<>"'\[\]()]+/gi) || [];
@@ -20,7 +20,7 @@ function extractUrls(line) {
 }
 function previewText(text) {
   const rawBytes = new TextEncoder().encode(text).byteLength;
-  const lines = text.split(/\r\n|\n|\r/).map(cleanLine);
+  const lines = text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/).map(cleanLine);
   const meaningful = lines.filter((line) => line && !line.startsWith("#"));
   const playlistBody = lines.some((line) => line.toUpperCase().startsWith("#EXT"));
   const urls = [];

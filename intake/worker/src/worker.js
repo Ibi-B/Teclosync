@@ -22,11 +22,11 @@ function json(data, status = 200) {
 }
 
 function cleanLine(line) {
-  return line.trim().replace(/^\uFEFF+|\uFEFF+$/g, "");
+  return line.replace(/^[ \t\r\n\uFEFF]+|[ \t\r\n\uFEFF]+$/g, "");
 }
 
 function countLines(text) {
-  const lines = text.split(/\r\n|\n|\r/).map(cleanLine);
+  const lines = text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/).map(cleanLine);
   if (lines.some((line) => line.toUpperCase().startsWith("#EXT"))) return { error: "playlist_body" };
   const meaningful = lines.filter((line) => line && !line.startsWith("#"));
   if (meaningful.length > MAX_LINES) return { error: "too_many_lines" };
