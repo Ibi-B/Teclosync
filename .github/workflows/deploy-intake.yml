@@ -68,11 +68,7 @@ jobs:
           wranglerVersion: "4"
           # wrangler-action uploads the listed secrets before running its main command.
           # Bootstrap the Worker only when it has no deployment yet.
-          preCommands: >-
-            if ! npx wrangler deployments list --json >/dev/null 2>&1; then
-              echo "No existing Worker deployment; bootstrapping it before secret synchronization." &&
-              npx wrangler deploy;
-            fi
+          preCommands: 'if ! npx wrangler deployments list --json >/dev/null 2>&1; then echo "No existing Worker deployment; bootstrapping it before secret synchronization." && npx wrangler deploy; fi'
           command: deploy
           secrets: |
             INTAKE_TOKEN
