@@ -5,29 +5,93 @@ H0 is an authenticated PWA and Cloudflare Worker for adding playlist-source URL 
 ## GUI
 
 - **Overview:** shows latest counts-only health counters and published Teclosync playlist outputs.
-- **Add Playlists:** accepts pasted URL lists or .txt files (one source URL per line), with a redacted validation preview.
+- **Add Playlists:** accepts pasted URL lists or .txt files, shows stable 1-based source indexes, and uploads source bytes directly from the browser to R2.
 - **Health Monitor:** reads the latest applied counts-only health report.
-- **Import History:** shows successful batch receipts stored locally in the current browser. It records only batch IDs, timestamps, line counts and a short payload hash; no URL list, credentials or intake token is persisted.
+- **Import History:** shows successful batch receipts stored locally in the current browser and offers per-batch indexed health results after an applied health run.
 
-The Overview reads the public teclosync-public/iptv/catalogue.json index directly from the browser. Output links are constructed only from each index row's validated releaseId, id and path. The GUI never uses the private health manifest to discover or construct published output links. A Copy control writes the validated published output URL using the browser clipboard API.
+The Overview reads the public teclosync-public/iptv/catalogue.json index directly from the browser. Output links are constructed only from each index row's validated releaseId, id and path. The GUI never uses the private health manifest to discover or construct published output links. A Copy control writes the validated published output URL using navigator.clipboard.writeText() and briefly displays Copied.
+
+## Raw URL privacy and upload architecture
+
+Raw upstream source URLs are never sent to the Worker.
+
+1. The browser validates and previews the selected text locally. Each distinct extracted URL gets a 1-based index. Invalid meaningful lines reserve an index; duplicates keep their own index; later entries are never renumbered. Multiple URLs on one line get consecutive indexes.
+2. The browser computes SHA-256, byte length and meaningful-line count locally.
+3. The authenticated Worker receives only a submission key, byte count, line count and SHA-256 digest. It does not receive source URLs or file content.
+4. The Worker returns a five-minute presigned PUT URL for exactly one generated object under telclosync/health/incoming/{batchId}.txt.
+5. The browser uploads the raw bytes directly to that R2 object, then calls the Worker commit endpoint with the same metadata.
+6. The Worker writes only incoming/{batchId}.meta.json as the final commit marker. It never reads the uploaded .txt object.
+
+The health pipeline independently verifies the payload hash, line count and playlist-body guard before probing or applying state. Client-side preview validation is a convenience, not a trust boundary.
 
 ## Worker and storage contract
 
-- POST /api/batches is the only write endpoint. It writes only telclosync/health/incoming/{batchId}.txt and then {batchId}.meta.json.
-- The Worker receives the submitted batch so it can enforce byte/line constraints, reject M3U channel bodies, hash the exact payload and write the incoming objects. It does not parse source URLs for display, return them to the client, or expose a read route for incoming objects.
-- GET /api/health/latest reads only the fixed reports/current.json pointer and the report object named by that pointer. Its response is an allowlist of numeric counters and report metadata.
-- There is no catalogue, private-manifest, ledger, incoming-read, source-management, live-state read/write, delete, move, list or arbitrary object-key endpoint.
-- The Worker does not read the public catalogue index. Public output discovery is a browser-side request to the published index.
-- No Worker endpoint mutates the live health manifest or ledger. Existing health workflow behavior is unchanged.
+- POST /api/batches/prepare: validates metadata-only request fields and signs one exact incoming .txt PUT URL. No raw file bytes or source URLs are accepted.
+- POST /api/batches/commit: writes only the incoming .meta.json marker after the browser reports a successful direct R2 upload.
+- GET /api/health/latest: reads the fixed reports/current.json pointer and the report object it names, returning an allowlist of aggregate counters.
+- GET /api/health/batches/{batchId}: accepts only generated h0- batch IDs and reads the corresponding counts-only reports/batches/{batchId}.json object. It returns 1-based indexes, status, safe reason codes, and optional integer entry counts. It does not read or list incoming objects.
+- There is no catalogue, private-manifest, ledger, incoming-read, source-management, live-state, delete, move, list or arbitrary object-key endpoint.
+- The Worker does not read the public catalogue index. The browser fetches that published index directly.
+- Existing sources cannot be edited, disabled or deleted in v1. Those controls belong to Phase 2.
 
-## Intake limits and privacy
+## Indexed health results
 
-- Rejects M3U channel bodies (#EXTM3U, #EXTINF, etc.).
-- Enforces 5,000 meaningful lines and 2 MB.
-- Derives deterministic batch IDs from a client submission key plus the exact payload SHA-256.
-- Writes incoming/{batchId}.txt first and incoming/{batchId}.meta.json last.
-- Keeps the bearer token in page memory only. It is not written to localStorage, sessionStorage, cookies or the service-worker cache.
-- Import History persists only accepted receipt metadata locally in the browser. The service worker does not cache API requests or the cross-origin public catalogue index.
+Every source candidate is assigned a stable 1-based index during health-pipeline parsing. Invalid meaningful lines reserve an index. Duplicate candidates retain their own index and receive status duplicate. The per-batch results use these statuses:
+
+- healthy
+- failed
+- duplicate
+- invalid
+- deferred
+
+Reason codes are fixed safe values such as no_valid_url, duplicate_in_batch, already_tracked, xtream_auth_failed, fetch_failed, invalid_content, empty_playlist, no_live_entries, scan_limited, sample_failed, probe_error and time_budget. No exception text, URL, hostname, username, password, token or raw manifest value is returned.
+
+For a healthy playlist, the per-batch report includes totalEntries, channels (live) and vod. channels and vod are null unless the prober can classify every entry; totalEntries is null if the bounded scan did not complete.
+
+Applied health runs write small per-batch reports under reports/batches/{batchId}.json. The Worker reads only those reports for the per-batch results view. Dry runs still write nothing to R2; their full indexed results appear in the GitHub Actions run summary. To make results available inside Import History, run an applied health check after reviewing the dry-run summary.
+
+## R2 configuration required for direct uploads
+
+The Worker uses its R2 binding for the commit marker and counts-only reports. It also needs a bucket-scoped R2 API key with **Object Write** permission for the presigned upload URL. It does not need Object Read or List permission on that signing key.
+
+After the PR is merged, configure these Worker secrets without pasting them into chat:
+
+    cd intake/worker
+    npx wrangler secret put INTAKE_TOKEN
+    npx wrangler secret put R2_ACCOUNT_ID
+    npx wrangler secret put R2_ACCESS_KEY_ID
+    npx wrangler secret put R2_SECRET_ACCESS_KEY
+
+R2_ACCOUNT_ID is the Cloudflare account ID; the other two values are the bucket-scoped R2 S3 access key ID and secret access key. Keep them as Worker secrets. Do not commit any of them.
+
+### Configure bucket CORS
+
+Browser uploads use a presigned cross-origin PUT, so the R2 bucket must permit the exact GUI origin. In the Cloudflare dashboard, open R2 > telclosync-state-store > Settings > CORS Policy and add a rule similar to:
+
+    [
+      {
+        "AllowedOrigins": [
+          "https://<your-workers-subdomain>.workers.dev"
+        ],
+        "AllowedMethods": ["PUT"],
+        "AllowedHeaders": ["content-type", "x-amz-meta-sha256"],
+        "ExposeHeaders": ["ETag"],
+        "MaxAgeSeconds": 3600
+      }
+    ]
+
+Replace the origin with the actual Worker URL after deployment. Add localhost:8787 only when you intentionally use local development. Do not use wildcard origins. CORS should allow only PUT; the GUI does not need browser GET, HEAD or DELETE access to the private bucket.
+
+## Deploy and access the GUI
+
+The Worker is not deployed automatically. After merging this PR and configuring the secrets and CORS rule:
+
+    cd intake/worker
+    npx wrangler deploy
+
+Wrangler prints the deployed workers.dev URL. Open that URL in your browser, select **Add Playlists**, enter the INTAKE_TOKEN secret and press **Connect**. The Overview loads the public published catalogue and Copy buttons. Use Add Playlists to paste a source list or upload a .txt file; the preview shows each candidate as #1, #2, etc. without displaying the source URL.
+
+For a first test, submit a small batch and run the Teclosync health workflow in its default dry-run mode. Inspect the indexed batchResults in that GitHub Actions run's Summary; the dry run does not write state or reports to R2. After reviewing those results, an explicitly applied health run publishes per-batch reports, and **Import History > View results** displays the indexed statuses and entry counts in the GUI.
 
 ## Local checks
 
@@ -36,26 +100,11 @@ Requirements: Node.js 20+.
     cd intake/worker
     npm test
 
-## Configure and deploy
-
-1. Confirm the R2 bucket is telclosync-state-store and the health prefix is telclosync/health.
-2. Install Wrangler and authenticate to the intended Cloudflare account.
-3. Set a high-entropy private token (at least 24 characters):
-
-       npx wrangler secret put INTAKE_TOKEN
-
-4. Review wrangler.toml, especially the bucket name and prefix.
-5. Deploy manually:
-
-       npx wrangler deploy
-
-6. Open the Worker workers.dev URL, enter the token and connect. Repository tests do not deploy or mutate R2.
-
-The Worker needs an R2 binding to the health bucket. R2 bindings are bucket-scoped rather than prefix-scoped, so route restrictions in src/worker.js are essential. Do not add a generic object-key endpoint or log request bodies.
+The repository validation workflow also runs Python compilation/configuration checks, the complete Python suite, browser-module syntax checks and the Worker test suite.
 
 ## Health report semantics
 
-The PWA displays the latest applied health run. Dry runs remain non-mutating and appear in the GitHub Actions run summary, not in the R2 report pointer. Use the health workflow link to start or inspect a health run. After an applied run, refresh the report in the PWA.
+The PWA displays the latest applied health summary. Dry-run results are not persisted to R2. Use the health workflow link to run or inspect checks. After an applied run, refresh the report or open the corresponding batch in Import History.
 
 ## Phase boundary
 
