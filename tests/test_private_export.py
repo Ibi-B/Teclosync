@@ -7,6 +7,7 @@ from pathlib import Path
 
 from teclosync import private_publish
 from teclosync.private_export import GzipM3UWriter, write_private_catalogue
+from teclosync.staging import StagingDatabase
 
 RUN_ID = '20261224T210816Z'
 CREDENTIAL_URL = 'http://user:pass@host.example/live/user/pass/1.ts?token=abc'
@@ -74,6 +75,46 @@ class FakeS3:
         for item in Delete['Objects']:
             self.objects.pop(item['Key'], None)
         return {}
+
+
+class RetainedSourceTests(unittest.TestCase):
+    def test_database_lists_all_sources_that_still_have_channels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = StagingDatabase(Path(directory) / 'catalogue.db')
+            source = {
+                'id': 'health-0123456789abcdef',
+                'name': 'Retained health list',
+                'category': 'community',
+                'format': 'm3u',
+                'url': 'https://example.test/list.m3u',
+                'min_records': 1,
+                'timeout_seconds': 60,
+            }
+            database.register_source(source)
+            database.begin_source_run(source['id'], RUN_ID, '2026-12-24T00:00:00Z')
+            database.replace_source_channels(source['id'], RUN_ID, [{
+                'channel_key': 'one',
+                'source_id': source['id'],
+                'source_run_id': RUN_ID,
+                'source_record_index': 0,
+                'name': 'Retained channel',
+                'tvg_id': '',
+                'tvg_name': '',
+                'tvg_logo': '',
+                'group_title': 'News',
+                'country': '',
+                'language': '',
+                'stream_url': CREDENTIAL_URL,
+                'original_stream_url': CREDENTIAL_URL,
+                'stream_type': 'unknown',
+                'quality': 'unknown',
+                'radio': False,
+                'provenance': {},
+            }])
+            retained = list(database.iter_sources_with_channels())
+        self.assertEqual(len(retained), 1)
+        self.assertEqual(retained[0]['id'], source['id'])
+        self.assertEqual(retained[0]['name'], source['name'])
 
 
 class PrivateExportTests(unittest.TestCase):
