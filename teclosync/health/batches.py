@@ -31,7 +31,7 @@ class Batch:
 
 
 PLAYLIST_MARKER = "#EXT"
-URL_RE = re.compile(r"https?://[^\\s<>\\\"'\\[\\]()]+", re.IGNORECASE)
+URL_RE = re.compile(r"""https?://[^\s<>"'\[\]()]+""", re.IGNORECASE)
 TRAILING = ".,;:!?"
 
 
