@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/teelosync-foundation
+      - feat/h0-playlist-intake-pwa
   pull_request:
   workflow_dispatch:
 
@@ -19,11 +20,17 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Install dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Python dependencies
         run: pip install -r requirements.txt
       - name: Compile Python sources
         run: python -m compileall -q teclosync scripts tests
       - name: Validate configuration
         run: python -m teclosync validate-config
-      - name: Run tests
+      - name: Run Python tests
         run: python -m unittest discover -s tests -v
+      - name: Run intake Worker tests
+        working-directory: intake/worker
+        run: npm test
