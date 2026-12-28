@@ -51,6 +51,25 @@ class BatchExtractionTests(unittest.TestCase):
         self.assertEqual(invalid, [])
         self.assertEqual((valid[0].urls, valid[0].bad_lines), ([U1], 2))
 
+    def test_source_indexes_reserve_slots_for_duplicates_and_invalid_lines(self):
+        valid, invalid, _ = self._read([
+            U1,
+            U1,
+            "ftp://x.example/not-a-playlist",
+            f"{U2} {U3}",
+        ])
+        self.assertEqual(invalid, [])
+        self.assertEqual(
+            [(item.source_index, item.url, item.invalid_reason) for item in valid[0].items],
+            [
+                (1, U1, None),
+                (2, U1, None),
+                (3, None, "no_valid_url"),
+                (4, U2, None),
+                (5, U3, None),
+            ],
+        )
+
     def test_playlist_body_guard_still_wins(self):
         valid, invalid, _ = self._read(["#EXTM3U", f"[{U1}]({U1})"])
         self.assertEqual((valid, invalid), ([], ["x"]))
