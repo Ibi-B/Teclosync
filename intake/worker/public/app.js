@@ -62,6 +62,7 @@ function renderPreview() {
 
   let message = "Each extracted source gets a stable 1-based index. Invalid lines and duplicates keep their own positions; source URLs are not displayed.";
   if (p.playlistBody) message = "This looks like an M3U channel playlist body. Submit playlist source URLs instead, one per line.";
+  else if (p.tooManyEntries) message = "This batch exceeds the 10,000 indexed-source limit. Split it into smaller batches.";
   else if (p.lines > 5000) message = "This batch exceeds the 5,000-line limit.";
   else if (p.bytes > 2_000_000) message = "This batch exceeds the 2 MB limit.";
   else if (playlistInput.value.trim() && p.lines === 0) message = "No playlist source lines found.";
