@@ -15,7 +15,7 @@ from pathlib import Path
 from teclosync import progress
 
 DEFAULT_PREFIX = 'private'
-KEEP_RELEASES = 3
+KEEP_RELEASES = 1
 UPLOAD_WORKERS = 4
 SHA256_METADATA_KEY = 'sha256'
 _PREFIX = re.compile(r'[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*')
