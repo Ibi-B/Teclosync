@@ -3,10 +3,13 @@ name: Teclosync health check
 on:
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: "Dry run: probe and report only, write nothing to R2"
-        type: boolean
-        default: true
+      mode:
+        description: "dry-run: probe and report only, write nothing to R2. apply: write state to R2"
+        type: choice
+        options:
+          - dry-run
+          - apply
+        default: dry-run
   schedule:
     # 01:00 UTC, ahead of the 03:00 UTC catalogue refresh.
     - cron: "0 1 * * *"
@@ -34,12 +37,20 @@ jobs:
         id: mode
         env:
           EVENT: ${{ github.event_name }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_MODE: ${{ inputs.mode }}
           APPLY_VAR: ${{ vars.TECLOSYNC_HEALTH_APPLY }}
         run: |
           apply=false
-          if [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" = "false" ]; then apply=true; fi
-          if [ "$EVENT" = "schedule" ] && [ "$APPLY_VAR" = "true" ]; then apply=true; fi
+          case "$EVENT" in
+            workflow_dispatch)
+              case "$INPUT_MODE" in
+                apply) apply=true ;;
+                dry-run) ;;
+                *) echo "Unknown mode"; exit 1 ;;
+              esac ;;
+            schedule)
+              if [ "$APPLY_VAR" = "true" ]; then apply=true; fi ;;
+          esac
           echo "apply=$apply" >> "$GITHUB_OUTPUT"
           echo "Mode: apply=$apply"
       - name: Run health check
