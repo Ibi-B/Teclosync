@@ -1,0 +1,59 @@
+name: Prune superseded Teclosync R2 runs
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: dry-run only reports what would be deleted; apply deletes unreferenced run folders
+        required: true
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - apply
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teclosync-r2-production
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Prune superseded run folders
+        env:
+          PYTHONPATH: .
+          MODE: ${{ inputs.mode }}
+          TECLOSYNC_S3_BUCKET: ${{ vars.TECLOSYNC_S3_BUCKET }}
+          TECLOSYNC_S3_ENDPOINT: ${{ vars.TECLOSYNC_S3_ENDPOINT }}
+          TECLOSYNC_S3_REGION: ${{ vars.TECLOSYNC_S3_REGION }}
+          TECLOSYNC_S3_PREFIX: ${{ vars.TECLOSYNC_S3_PREFIX }}
+          TECLOSYNC_S3_ACCESS_KEY_ID: ${{ secrets.TECLOSYNC_S3_ACCESS_KEY_ID }}
+          TECLOSYNC_S3_SECRET_ACCESS_KEY: ${{ secrets.TECLOSYNC_S3_SECRET_ACCESS_KEY }}
+        run: |
+          flag=""
+          if [ "$MODE" = "apply" ]; then flag="--apply"; fi
+          python -m teclosync.prune_runs $flag
+
+      - name: Upload prune report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: teclosync-r2-prune
+          path: state/diagnostics/r2-prune.json
+          if-no-files-found: warn
+          retention-days: 14
