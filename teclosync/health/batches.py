@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 INCOMING = "incoming"
 MAX_LINES = 5000
 MAX_BYTES = 2_000_000
+MAX_INDEXED_ITEMS = 10_000
 
 
 @dataclass(frozen=True)
@@ -83,9 +84,13 @@ def _load(store, batch_id: str) -> Batch:
         if found:
             for url in found:
                 source_index += 1
+                if source_index > MAX_INDEXED_ITEMS:
+                    raise ValueError("too_many_items")
                 items.append(BatchItem(source_index, url))
         else:
             source_index += 1
+            if source_index > MAX_INDEXED_ITEMS:
+                raise ValueError("too_many_items")
             items.append(BatchItem(source_index, None, "no_valid_url"))
     return Batch(batch_id, items)
 
