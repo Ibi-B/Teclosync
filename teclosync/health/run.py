@@ -295,9 +295,8 @@ def main(argv=None, checker=None, store=None) -> int:
             )
             if batch_ref["batchId"] in batch_items:
                 batch_items[batch_ref["batchId"]][batch_ref["index"]] = result_item
-            elif args.apply and _update_saved_batch_report(
-                store, batch_ref, result_item, run_id, now
-            ):
+            elif args.apply:
+                _update_saved_batch_report(store, batch_ref, result_item, run_id, now)
 
     ledger.host_backoff = probe.host_backoff_snapshot()
     purged = ledger.purge(now)

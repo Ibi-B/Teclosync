@@ -267,8 +267,9 @@ class ProbeTests(unittest.TestCase):
 
     def test_playlist_rate_limit_is_inconclusive_not_a_failed_source(self):
         from unittest import mock
-        with mock.patch.object(probe, "_open", side_effect=probe.HostRateLimited("429")), \\
-             mock.patch.object(probe, "xtream_precheck", return_value=None):
+        with mock.patch.object(
+            probe, "_open", side_effect=probe.HostRateLimited("429")
+        ), mock.patch.object(probe, "xtream_precheck", return_value=None):
             result = probe.playlist_report("https://rate-limit-test.example/list.m3u")
         self.assertFalse(result["healthy"])
         self.assertTrue(result["inconclusive"])
