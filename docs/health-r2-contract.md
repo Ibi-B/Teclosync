@@ -1,47 +1,73 @@
 # Health check: R2 batch contract
 
-All keys are relative to the health prefix: TECLOSYNC_HEALTH_PREFIX, default telclosync/health
+All keys are relative to the health prefix: `TECLOSYNC_HEALTH_PREFIX`, default `telclosync/health`
 (empty or whitespace falls back to the default; it can never be the bucket root). It is a sibling of the
-production prefix telclosync/state, not inside it, so production audit and cleanup scripts never see it.
-The store refuses a health prefix that equals, contains or sits inside TECLOSYNC_S3_PREFIX.
+production prefix `telclosync/state`, not inside it, so production audit and cleanup scripts never see it.
+The store refuses a health prefix that equals, contains or sits inside `TECLOSYNC_S3_PREFIX`.
 
-    incoming/{batchId}.txt          http(s) URLs, one or more per line; blank lines and # comments ignored
-    incoming/{batchId}.meta.json    commit marker, written LAST
-    state/current.json              pointer: version, ledgerSha256, manifestSha256, updatedAt
-    state/previous.json              pointer to the prior version
-    state/versions/{runId}/ledger.json
-    state/versions/{runId}/manifest.json   PRIVATE: raw URLs
-    processed/{batchId}.{txt,meta.json}    after a successful --apply
-    rejected/{batchId}.{txt,meta.json}     invalid batches
-    reports/{runId}.json                   counts only
-    reports/current.json                  pointer to latest applied counts-only report
+```
+incoming/{batchId}.txt          http(s) URLs, one or more per line (plain, [url](url) or <url>); blank lines and # comments ignored
+incoming/{batchId}.meta.json    commit marker, written LAST (a .txt without it = upload in flight)
+state/current.json              pointer: version, ledgerSha256, manifestSha256, updatedAt
+state/previous.json             pointer to the prior version
+state/versions/{runId}/ledger.json
+state/versions/{runId}/manifest.json   PRIVATE: raw URLs
+processed/{batchId}.{txt,meta.json}    after a successful --apply
+rejected/{batchId}.{txt,meta.json}     invalid batches
+reports/{runId}.json                   counts only
+reports/current.json                  pointer to latest applied counts-only report
+```
 
-With the default prefix, a new batch is written under telclosync/health/incoming/.
+With the default prefix, the full object key of a new batch is `telclosync/health/incoming/{batchId}.txt`.
 
 ## Batch rules
-- batchId is deterministic: the intake Worker hashes the client submission key plus the SHA-256 of the exact payload bytes. Retrying the same submission uses the same object keys; a new submission key creates a new batch even if the payload is identical.
-- Maximum 5,000 meaningful lines and 2 MB.
-- URL extraction accepts http and https URLs in plain text, Markdown links, angle brackets, quoted text and multiple URLs per line. Trailing punctuation is removed. Other schemes such as ftp are ignored and counted as badLines.
-- Lines are stripped of whitespace and UTF-8 BOM before checks. Comment lines beginning with # are ignored, but any line beginning with #EXT (case-insensitive) marks an M3U channel body. Such a batch is invalid so channel streams are never ingested as playlist sources.
-- Metadata is schema 1 with batchId, count and SHA-256 of the raw .txt bytes. Count is the number of non-blank, non-comment lines, including malformed URL lines.
-- A batch whose metadata marker exists but fails validation is invalid and moved to rejected on apply. A .txt without its metadata marker is an upload in flight and is reported as uncommitted.
+- `batchId`: deterministic hash of the client submission key plus the payload SHA-256. Retries of the same submission resolve to the same batch ID.
+- Max 5,000 lines and 2 MB.
+- URL extraction: every `http://` or `https://` URL found in a line is used, so plain URLs, Markdown links
+  `[url](url)` or `[text](url)`, `<url>`, quoted URLs and several URLs on one line all work. Trailing
+  `.,;:!?` is dropped, repeats within a line are ignored, and other schemes (`ftp://` ...) are never used.
+  A line with no usable URL is counted as one `badLines` and ignored.
+- Lines are stripped of whitespace and any UTF-8 BOM before checks. Other `#` lines are comments, but a batch
+  containing a line that starts with `#EXT` (case-insensitive: `#EXTM3U`, `#EXTINF`, ...) is an M3U playlist
+  body, not a list of playlist URLs. It is invalid (`playlist_body`) so channel links are never ingested as playlists.
+- `meta.json`: `{"schema": 1, "batchId": "...", "count": N, "sha256": "<hex>"}`.
+  - `sha256` is the lowercase hex digest of the raw `.txt` bytes.
+  - `count` is the number of non-blank lines that do not start with `#`, including lines without a usable
+    URL (so a plain line counter in H0 matches). It counts lines, not URLs. `badLines` is a subset of it.
+- Only a batch whose `.meta.json` exists and fails validation (missing `.txt`, bad schema, hash or
+  count mismatch, playlist body) is invalid: it is counted in `invalidBatches` and moved to `rejected/` on `--apply`.
+  The run continues.
+- A `.txt` with no `.meta.json` is an upload in flight. It is never moved or counted as invalid;
+  it is reported as `uncommitted`. If a `.txt` remains after its meta was already archived (a crash
+  mid-move), the next `--apply` deletes the leftover `.txt`.
+- Writers upload `.txt` first and `.meta.json` last. Batches are immutable.
 
 ## Dry run vs apply
-- Dry run reads incoming and state, probes, and prints a counts-only summary. It writes, moves and deletes nothing in R2.
-- Apply writes a new state version when state changes, then moves metadata before text to processed or rejected. It writes reports/{runId}.json and finally reports/current.json, even when no state change was needed.
-- If the health state pointer changes during the run, the operation exits with state_conflict before moving batches.
-- State pruning keeps the 10 newest versions plus current and previous.
+- Dry run (default): reads `incoming/` and `state/`, probes, prints a counts-only summary.
+  Writes, moves and deletes nothing in R2.
+- `--apply`: writes a new state version, switches `current.json` (previous.json keeps the old one),
+  then moves `.meta.json` first and `.txt` second to `processed/` or `rejected/` (a crash can only
+  leave an uncommitted `.txt`, never an orphan meta), then writes `reports/{runId}.json` and finally `reports/current.json`, even when no state change was needed.
+  If `current.json` changed during the run, nothing is written and the run exits 1 (`state_conflict`).
+- Pruning keeps the 10 newest versions plus whatever `current.json` and `previous.json` point to.
 
-## Intake Worker and PWA
-The PWA accepts pasted URL lists or .txt files, not M3U channel bodies. The bearer token is held in page memory only.
-POST /api/batches writes the two fixed incoming keys in commit order. There is no arbitrary object-key, list, delete, move or download endpoint.
-GET /api/health/latest reads exactly reports/current.json and the report named by that pointer. It returns an allowlist of numeric counters, never raw URLs, credentials, ledger data or the private manifest. The route takes no object key or run ID from the caller.
-R2 bindings are bucket-scoped rather than prefix-scoped, so route-level access restrictions are essential. The health prefix must never overlap the production prefix.
+## Cloudflare setup (manual)
+Lifecycle rules, 14-day expiry. Arguments are `<bucket> [name] [prefix]` (the name is also `--id`).
+With the default health prefix:
 
-## Cloudflare setup
-Use the existing telclosync-state-store bucket and a Worker secret named INTAKE_TOKEN. Do not commit the token or put it in a repository variable. The Worker also requires the HEALTH_BUCKET R2 binding. Deployment is a separate manual operation; tests do not deploy or mutate R2.
+```
+npx wrangler r2 bucket lifecycle add <bucket> health-processed "telclosync/health/processed/" --expire-days 14
+npx wrangler r2 bucket lifecycle add <bucket> health-rejected  "telclosync/health/rejected/"  --expire-days 14
+```
+
+The intake Worker uses the existing bucket binding and a secret named `INTAKE_TOKEN`. R2 bindings are bucket-scoped, not prefix-scoped, so route restrictions are enforced in Worker code. The upload route writes only the two fixed incoming keys; it has no arbitrary read, list, delete, move or download route. A separate fixed status route reads only `reports/current.json` and the report it names, then returns an allowlist of numeric counters. It never returns the private manifest, ledger or raw URLs. The Worker applies the same health-prefix isolation rule as `HealthStore`; the prefix defaults to `telclosync/health`.
 
 ## Rollout
-1. Run the workflow manually with dry_run=true on a small batch.
-2. Run with dry_run=false (shadow mode) manually and inspect the Actions summary.
-3. Enable scheduled apply only after the health results have been reviewed.
+1. Run the workflow manually with `dry_run` = true on the first batch.
+2. Run with `dry_run` = false (shadow mode: ledger fills, nothing is published).
+3. Set repo variable `TECLOSYNC_HEALTH_APPLY` = `true` to let the 01:00 UTC schedule write state.
+
+
+## H0 intake PWA
+
+The private PWA and Worker are implemented in `intake/worker`. It accepts pasted URL lists and .txt files, rejects M3U channel bodies, writes the text object before the metadata commit marker, and displays the latest applied counts-only report. See `intake/README.md` for local tests and manual deployment steps. Deployment remains separate from repository validation.
