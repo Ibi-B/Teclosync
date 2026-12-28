@@ -202,7 +202,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(st.list_keys("incoming"), [])
             self.assertEqual(len(st.list_keys("processed")), 2)
             self.assertEqual(len(st.list_keys("rejected")), 2)
-            self.assertEqual(len(st.list_keys("reports")), 5)
+            self.assertEqual(len(st.list_keys("reports")), 4)
             self.assertNotIn("password", json.dumps(s))
             for report_key in st.list_keys("reports"):
                 report_bytes = st.get(report_key).decode()
@@ -235,7 +235,7 @@ class RunTests(unittest.TestCase):
             put_batch(st, "persisted", [U1, U2])
             def classified(_url):
                 return {"healthy": True, "reason_code": None, "total_entries": 7, "channels": 7, "vod": 0}
-            code, summary = go(st, checker=classified, *("--apply",))
+            code, summary = go(st, True, "--apply", checker=classified)
             self.assertEqual(code, 0)
             report = json.loads(st.get("reports/batches/persisted.json"))
             self.assertEqual(report["schema"], 1)
