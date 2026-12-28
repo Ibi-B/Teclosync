@@ -11,8 +11,8 @@ PLAYLIST_DEADLINE = 40
 MAX_SAMPLE = 10
 _locks: dict[str, threading.Semaphore] = defaultdict(lambda: threading.Semaphore(PER_HOST))
 _guard = threading.Lock()
-_URL_RE = re.compile(r"https?://[^\\s<>\\\"'\\[\\]()]+", re.IGNORECASE)
-_GROUP_RE = re.compile(r'group-title\\s*=\\s*"([^"]*)"', re.IGNORECASE)
+_URL_RE = re.compile(r"""https?://[^\s<>"'\[\]()]+""", re.IGNORECASE)
+_GROUP_RE = re.compile(r'group-title\s*=\s*"([^"]*)"', re.IGNORECASE)
 
 
 def _sem(host: str) -> threading.Semaphore:
