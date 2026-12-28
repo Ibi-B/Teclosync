@@ -40,12 +40,16 @@ def make_client():
     )
 
 
-def read_json(s3, bucket, key):
+def read_bytes(s3, bucket, key):
     body = s3.get_object(Bucket=bucket, Key=key)["Body"]
     try:
-        return json.loads(body.read())
+        return body.read()
     finally:
         body.close()
+
+
+def read_json(s3, bucket, key):
+    return json.loads(read_bytes(s3, bucket, key))
 
 
 def list_release_ids(s3, bucket, prefix):
@@ -134,6 +138,14 @@ def run():
     if current_id not in release_ids:
         raise RuntimeError("private_current_release_not_listed")
 
+    catalogue_key = pointer["catalogue_key"]
+    catalogue_bytes = read_bytes(s3, bucket, catalogue_key)
+    import hashlib
+    actual_catalogue_sha = hashlib.sha256(catalogue_bytes).hexdigest()
+    expected_catalogue_sha = pointer.get("catalogue_sha256")
+    if expected_catalogue_sha and actual_catalogue_sha != expected_catalogue_sha:
+        raise RuntimeError("private_current_catalogue_hash_mismatch")
+
     releases = [
         read_catalogue(s3, bucket, prefix, release_id)
         for release_id in release_ids
@@ -172,9 +184,11 @@ def run():
         "current_pointer": {
             "run_id": current_id,
             "catalogue_key": pointer["catalogue_key"],
-            "catalogue_sha256": pointer.get("catalogue_sha256"),
+            "catalogue_sha256_verified": bool(expected_catalogue_sha and actual_catalogue_sha == expected_catalogue_sha),
         },
         "release_count": len(releases),
+        "latest_release_id_by_timestamp_sort": release_ids[-1] if release_ids else None,
+        "current_pointer_is_latest_release": bool(release_ids and current_id == release_ids[-1]),
         "releases": [
             {
                 "release_id": item["release_id"],
