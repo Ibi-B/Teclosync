@@ -82,6 +82,10 @@ jobs:
           # Promote only the small mutable index after immutable assets are in place.
           cp state/artifacts/public/iptv/catalogue.json "$publish_dir/iptv/catalogue.json.tmp"
           mv "$publish_dir/iptv/catalogue.json.tmp" "$publish_dir/iptv/catalogue.json"
+
+          # Scan the entire public tree, including retained releases, before any push.
+          python -m teclosync.public_export_guard "$publish_dir/iptv"
+
           touch "$publish_dir/.nojekyll"
           git -C "$publish_dir" config user.name "github-actions[bot]"
           git -C "$publish_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
