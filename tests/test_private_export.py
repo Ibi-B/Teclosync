@@ -7,6 +7,7 @@ from pathlib import Path
 
 from teclosync import private_publish
 from teclosync.private_export import GzipM3UWriter, write_private_catalogue
+from teclosync.staging import StagingDatabase
 
 RUN_ID = '20261224T210816Z'
 CREDENTIAL_URL = 'http://user:pass@host.example/live/user/pass/1.ts?token=abc'
@@ -74,6 +75,46 @@ class FakeS3:
         for item in Delete['Objects']:
             self.objects.pop(item['Key'], None)
         return {}
+
+
+class RetainedSourceTests(unittest.TestCase):
+    def test_database_lists_all_sources_that_still_have_channels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = StagingDatabase(Path(directory) / 'catalogue.db')
+            source = {
+                'id': 'health-0123456789abcdef',
+                'name': 'Retained health list',
+                'category': 'community',
+                'format': 'm3u',
+                'url': 'https://example.test/list.m3u',
+                'min_records': 1,
+                'timeout_seconds': 60,
+            }
+            database.register_source(source)
+            database.begin_source_run(source['id'], RUN_ID, '2026-12-24T00:00:00Z')
+            database.replace_source_channels(source['id'], RUN_ID, [{
+                'channel_key': 'one',
+                'source_id': source['id'],
+                'source_run_id': RUN_ID,
+                'source_record_index': 0,
+                'name': 'Retained channel',
+                'tvg_id': '',
+                'tvg_name': '',
+                'tvg_logo': '',
+                'group_title': 'News',
+                'country': '',
+                'language': '',
+                'stream_url': CREDENTIAL_URL,
+                'original_stream_url': CREDENTIAL_URL,
+                'stream_type': 'unknown',
+                'quality': 'unknown',
+                'radio': False,
+                'provenance': {},
+            }])
+            retained = list(database.iter_sources_with_channels())
+        self.assertEqual(len(retained), 1)
+        self.assertEqual(retained[0]['id'], source['id'])
+        self.assertEqual(retained[0]['name'], source['name'])
 
 
 class PrivateExportTests(unittest.TestCase):
@@ -159,7 +200,7 @@ class PrivatePublishTests(unittest.TestCase):
             self.publish(client, directory)
         self.assertEqual(client.gets, ['private/current.json'])
 
-    def test_prune_keeps_three_newest_and_the_current_release(self):
+    def test_prune_keeps_three_newest_private_releases(self):
         client = FakeS3()
         for old in ('20261224T000001Z', '20261224T000002Z', '20261224T000003Z'):
             client.objects[f'private/releases/{old}/catalogue.json'] = (b'1', {})
@@ -169,8 +210,7 @@ class PrivatePublishTests(unittest.TestCase):
         remaining = {
             key.split('/')[2] for key in client.objects if key.startswith('private/releases/')
         }
-        self.assertEqual(len(remaining), 3)
-        self.assertIn(RUN_ID, remaining)
+        self.assertEqual(remaining, {'20261224T000002Z', '20261224T000003Z', RUN_ID})
         self.assertNotIn('20261224T000001Z', remaining)
         self.assertEqual(stats['pruned_releases'], 1)
         self.assertIn('telclosync/state/releases/keep/teclo-sync.db', client.objects)

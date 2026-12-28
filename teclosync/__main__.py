@@ -284,14 +284,30 @@ def run_refresh(args):
             )
         private_catalogue = None
         if os.environ.get('TECLOSYNC_PRIVATE_EXPORT') == '1':
-            # Opt-in, unfiltered, never written under the public export directory.
-            # Its failure must never block the canonical R2 snapshot rotation.
+            # Personal export includes every source still represented in the
+            # current restored database, not just today's configured/healthy list.
+            # Older R2 release snapshots are never consulted for this export.
             try:
+                export_sources = list(enabled_sources)
+                export_ids = {source['id'] for source in export_sources}
+                retained_source_ids = set()
+                for source in database.iter_sources_with_channels():
+                    if source['id'] in export_ids:
+                        continue
+                    export_sources.append(source)
+                    export_ids.add(source['id'])
+                    retained_source_ids.add(source['id'])
+                export_statuses = source_freshness(
+                    database,
+                    export_sources,
+                    refresh_result,
+                    retained_ids=retained_source_ids,
+                )
                 with progress.phase('private_export'):
                     private_catalogue = write_private_catalogue(
                         database,
-                        enabled_sources,
-                        statuses,
+                        export_sources,
+                        export_statuses,
                         Path(args.output) / 'private',
                         run_id,
                         generated_at=manifest['generated_at'],
@@ -299,6 +315,7 @@ def run_refresh(args):
                 diagnostics['private_catalogue'] = {
                     'playlist_count': private_catalogue['playlistCount'],
                     'channel_count': private_catalogue['channelCount'],
+                    'retained_source_count': len(retained_source_ids),
                 }
             except Exception as error:
                 diagnostics['private_catalogue_error'] = type(error).__name__
