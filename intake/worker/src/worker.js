@@ -167,7 +167,8 @@ async function prepareBatch(request, env) {
   try {
     const uploadUrl = await presignedPutUrl(
       env,
-      prefix + "/incoming/" + batchId + ".txt"
+      prefix + "/incoming/" + batchId + ".txt",
+      metadata.sha256
     );
     return json({
       ok: true,
