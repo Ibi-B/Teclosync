@@ -85,6 +85,7 @@ async function parseMetadataRequest(request) {
   let input;
   try { input = await request.json(); } catch { return { error: "invalid_json" }; }
   if (!input || typeof input !== "object" ||
+      Object.keys(input).some((key) => !["submissionKey", "payloadBytes", "lineCount", "sha256"].includes(key)) ||
       typeof input.submissionKey !== "string" ||
       !/^[A-Za-z0-9_-]{16,128}$/.test(input.submissionKey) ||
       !Number.isSafeInteger(input.payloadBytes) || input.payloadBytes < 1 || input.payloadBytes > MAX_BYTES ||
