@@ -70,6 +70,12 @@ class BatchExtractionTests(unittest.TestCase):
             ],
         )
 
+    def test_batch_with_more_than_reportable_index_items_is_rejected(self):
+        line = " ".join(f"https://x.example/{i}" for i in range(10_001))
+        valid, invalid, _ = self._read([line])
+        self.assertEqual(valid, [])
+        self.assertEqual(invalid, ["x"])
+
     def test_playlist_body_guard_still_wins(self):
         valid, invalid, _ = self._read(["#EXTM3U", f"[{U1}]({U1})"])
         self.assertEqual((valid, invalid), ([], ["x"]))
