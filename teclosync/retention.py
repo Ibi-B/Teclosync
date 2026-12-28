@@ -1,4 +1,8 @@
+from teclosync import progress
 from teclosync.external_state import ExternalStateError
+
+# Only run folders directly below these slots may be deleted after promotion.
+CLEANUP_SLOTS = frozenset({'releases', 'current', 'previous', 'staging'})
 
 
 class StateRotator:
@@ -16,11 +20,69 @@ class StateRotator:
             return None
         return pointer['manifest_key'].rsplit('/', 1)[0]
 
+    def _relative_prefix(self, source_prefix):
+        """Return `<slot>/<run_id>` relative to the store prefix, or raise.
+
+        Pointers store absolute keys (`<store prefix>/releases/<run>/...`) while
+        the store's delete_prefix expects a path relative to its own prefix.
+        """
+        base = str(getattr(self.store, 'prefix', '') or '').strip('/')
+        value = str(source_prefix).strip('/')
+        if base and value.startswith(base + '/'):
+            value = value[len(base) + 1:]
+        parts = value.split('/')
+        if (
+            len(parts) != 2
+            or parts[0] not in CLEANUP_SLOTS
+            or not parts[1]
+            or parts[1] in {'.', '..'}
+        ):
+            raise ExternalStateError(f'unsafe_cleanup_prefix:{source_prefix}')
+        return value
+
     def _restore_pointer(self, name, pointer):
         if pointer is None:
             self.store.delete_pointer(name)
         else:
             self.store.write_pointer(name, pointer)
+
+    def _cleanup_superseded(self, pointers, live_pointers):
+        errors = []
+        cleaned = []
+        protected = set()
+        for pointer in live_pointers:
+            source = self._source_prefix(pointer)
+            if source:
+                try:
+                    protected.add(self._relative_prefix(source))
+                except ExternalStateError as error:
+                    errors.append(str(error))
+        if errors:
+            # Never delete anything when the live copies cannot be identified.
+            return cleaned, errors
+
+        seen = set()
+        for pointer in pointers:
+            source = self._source_prefix(pointer)
+            if not source:
+                continue
+            try:
+                relative = self._relative_prefix(source)
+                if relative in protected or relative in seen:
+                    continue
+                seen.add(relative)
+                deleted = self.store.delete_prefix(relative)
+                if isinstance(deleted, int) and deleted == 0:
+                    raise ExternalStateError(f'cleanup_deleted_nothing:{relative}')
+                cleaned.append(relative)
+                progress.log(
+                    'retention_cleanup',
+                    prefix=relative,
+                    deleted=deleted if isinstance(deleted, int) else 'unknown',
+                )
+            except Exception as error:
+                errors.append(f'{source}:{error}')
+        return cleaned, errors
 
     def promote(self, new_release_pointer):
         if not isinstance(new_release_pointer, dict):
@@ -75,18 +137,21 @@ class StateRotator:
 
         # Once both pointers are verified, discard only the superseded source
         # copies. The protected current/previous/archive copies remain intact.
-        cleanup_errors = []
-        for pointer in (new_release_pointer, current_pointer, previous_pointer):
-            source_prefix = self._source_prefix(pointer)
-            if source_prefix:
-                try:
-                    self.store.delete_prefix(source_prefix)
-                except Exception as error:
-                    cleanup_errors.append(f'{source_prefix}:{error}')
+        cleaned, cleanup_errors = self._cleanup_superseded(
+            (new_release_pointer, current_pointer, previous_pointer),
+            (next_current_pointer, next_previous_pointer),
+        )
+        if cleanup_errors:
+            progress.log(
+                'retention_cleanup_errors',
+                count=len(cleanup_errors),
+                first=cleanup_errors[0][:200],
+            )
 
         return {
             'current': next_current_pointer,
             'previous': next_previous_pointer,
             'archived': archived_pointer,
+            'cleaned': cleaned,
             'cleanup_errors': cleanup_errors,
         }
