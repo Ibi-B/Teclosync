@@ -80,7 +80,7 @@
             <div><p class="eyebrow">02 / INTAKE</p><h2 id="submit-title">Submit playlist URLs</h2></div><span class="step">02</span>
           </div>
           <div class="dropzone">
-            <label for="playlist-file" class="file-label"><span class="file-icon">↑</span><span><strong>Choose a .txt file</strong><small>One playlist URL per line · up to 5,000 lines / 2 MB</small></span></label>
+            <label for="playlist-file" class="file-label"><span class="file-icon">↑</span><span><strong>Choose a .txt file</strong><small>One playlist URL per line · automatically split into bounded uploads</small></span></label>
             <input id="playlist-file" type="file" accept=".txt,text/plain">
             <span id="file-name" class="file-name">or paste URLs below</span>
           </div>
@@ -98,7 +98,7 @@
             <p id="preview-message" class="hint">Each extracted source receives a stable 1-based index. Duplicates and invalid lines retain their positions; raw URLs are never rendered.</p>
             <div id="preview-items" class="preview-items" aria-label="Indexed source preview"></div>
           </div>
-          <div class="submit-row"><p class="hint">The browser uploads the source file directly to a single incoming R2 object using a five-minute presigned URL. The Worker receives only its digest and counts.</p><button id="submit" class="button button-primary" type="button" disabled>Submit batch <span>↗</span></button></div>
+          <div class="submit-row"><p class="hint">The browser splits large submissions into bounded chunks and uploads each directly to private R2 in sequence. The preview shows the chunk plan and estimated intake objects; the Worker receives only metadata.</p><button id="submit" class="button button-primary" type="button" disabled>Submit batch <span>↗</span></button></div>
           <p id="submit-status" class="submit-status" role="status"></p>
         </section>
       </section>

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSubmissionPreview } from "../public/preview.js";
+import { buildSubmissionPreview, splitSubmissionIntoChunks } from "../public/preview.js";
 
 const secret = "https://upstream-user:top-secret@provider.example/get.php?username=alice&password=hunter2";
 
@@ -56,10 +56,55 @@ test("M3U bodies remain invalid before submission", () => {
   assert.equal(preview.valid, false);
 });
 
-test("preview rejects batches whose indexed report would exceed the Worker limit", () => {
-  const line = Array.from({ length: 10_001 }, (_, index) => "https://x.example/" + index).join(" ");
+test("preview marks a single overfull line for manual splitting without retaining its URLs", () => {
+  const line = Array.from({ length: 9_001 }, (_, index) => "https://x.example/" + index).join(" ");
   const preview = buildSubmissionPreview(line);
-  assert.equal(preview.tooManyEntries, true);
-  assert.equal(preview.entries.length, 10_000);
+  assert.equal(preview.oversizedLine, true);
+  assert.equal(preview.valid, false);
+  assert.equal(preview.entries.length, 0);
+  assert.doesNotMatch(JSON.stringify(preview), /x\\.example/);
+});
+
+test("large submissions are split into bounded chunks with continuous source indexes", () => {
+  const limits = {
+    maxChunkBytes: 120,
+    maxChunkLines: 2,
+    maxChunkItems: 3,
+    maxSubmissionBytes: 4096,
+    maxChunks: 10,
+    previewItems: 20
+  };
+  const input = [
+    "https://one.example/list.m3u",
+    "https://two.example/list.m3u",
+    "invalid-row",
+    "https://three.example/list.m3u"
+  ].join("\n");
+  const preview = buildSubmissionPreview(input, limits);
+  const chunks = splitSubmissionIntoChunks(input, limits);
+  assert.equal(preview.valid, true);
+  assert.equal(preview.chunkCount, 2);
+  assert.deepEqual(preview.chunks.map((chunk) => chunk.sourceIndexStart), [1, 3]);
+  assert.deepEqual(chunks.map((chunk) => chunk.indexedItems), [2, 2]);
+  assert.deepEqual(chunks.map((chunk) => chunk.chunkIndex), [1, 2]);
+  assert.equal(chunks[0].payload, "https://one.example/list.m3u\nhttps://two.example/list.m3u\n");
+  assert.equal(chunks[1].payload, "invalid-row\nhttps://three.example/list.m3u\n");
+});
+
+test("per-submission safety budget is visible and does not silently truncate", () => {
+  const preview = buildSubmissionPreview("12345678901", {
+    maxSubmissionBytes: 10
+  });
+  assert.equal(preview.valid, false);
+  assert.equal(preview.bytes, 11);
+  assert.equal(preview.chunks.length, 0);
+});
+
+test("oversized individual line is rejected instead of split mid-URL", () => {
+  const preview = buildSubmissionPreview("https://x.example/" + "a".repeat(200), {
+    maxChunkBytes: 50,
+    maxSubmissionBytes: 1000
+  });
+  assert.equal(preview.oversizedLine, true);
   assert.equal(preview.valid, false);
 });

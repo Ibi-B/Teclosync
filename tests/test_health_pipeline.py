@@ -17,6 +17,20 @@ def put_batch(store, bid, lines, count=None, corrupt=False):
     store.put(f"incoming/{bid}.meta.json", json.dumps(meta).encode())
 
 
+def put_chunk(store, bid, group, index, count, source_index_start, lines):
+    body = ("\n".join(lines) + "\n").encode()
+    indexed = len(lines)
+    marker = {
+        "schema": 1, "batchId": bid, "count": len(lines),
+        "sha256": hashlib.sha256(body).hexdigest(),
+        "submissionGroup": group, "chunkIndex": index, "chunkCount": count,
+        "sourceIndexStart": source_index_start,
+        "indexedItems": indexed, "payloadBytes": len(body),
+    }
+    store.put(f"incoming/{bid}.txt", body)
+    store.put(f"incoming/{bid}.meta.json", json.dumps(marker).encode())
+
+
 class ReadOnlyStore(LocalStore):
     def put(self, *a): raise AssertionError("write in dry run")
     def delete(self, *a): raise AssertionError("delete in dry run")
@@ -305,6 +319,23 @@ class RunTests(unittest.TestCase):
                 state.save = real
             self.assertEqual((code, s["error"]), (1, "state_conflict"))
             self.assertEqual(len(st.list_keys("incoming")), 2)
+
+
+    def test_chunk_order_preserves_duplicate_winner_and_global_indexes(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = LocalStore(d)
+            group = "submission-group-123456"
+            # The later chunk deliberately sorts first by its batch ID.
+            put_chunk(st, "a-later", group, 2, 2, 2, [U1])
+            put_chunk(st, "z-earlier", group, 1, 2, 1, [U1])
+            code, summary = go(st, True, "--apply")
+            self.assertEqual(code, 0)
+            reports = {
+                item["index"]: item["status"]
+                for report in summary["batchResults"]
+                for item in report["items"]
+            }
+            self.assertEqual(reports, {1: "healthy", 2: "duplicate"})
 
 
 class SafeTests(unittest.TestCase):

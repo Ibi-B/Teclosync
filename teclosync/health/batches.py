@@ -7,6 +7,9 @@ INCOMING = "incoming"
 MAX_LINES = 5000
 MAX_BYTES = 2_000_000
 MAX_INDEXED_ITEMS = 10_000
+MAX_CHUNK_BYTES = 1_750_000
+MAX_CHUNK_LINES = 4_500
+MAX_CHUNK_ITEMS = 9_000
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,8 @@ class BatchItem:
 class Batch:
     batch_id: str
     items: list[BatchItem]
+    submission_group: str | None = None
+    chunk_index: int | None = None
 
     @property
     def urls(self) -> list[str]:
@@ -67,32 +72,66 @@ def _load(store, batch_id: str) -> Batch:
         raise ValueError("payload")
     if hashlib.sha256(payload).hexdigest() != meta.get("sha256"):
         raise ValueError("sha256")
+    is_chunked = "submissionGroup" in meta
+    source_index_start = meta.get("sourceIndexStart", 1)
+    if not isinstance(source_index_start, int) or isinstance(source_index_start, bool) or source_index_start < 1:
+        raise ValueError("source_index")
+    if is_chunked:
+        if (
+            not isinstance(meta.get("submissionGroup"), str)
+            or not meta["submissionGroup"]
+            or not isinstance(meta.get("chunkIndex"), int)
+            or isinstance(meta.get("chunkIndex"), bool)
+            or not isinstance(meta.get("chunkCount"), int)
+            or isinstance(meta.get("chunkCount"), bool)
+            or meta["chunkIndex"] < 1
+            or meta["chunkCount"] < meta["chunkIndex"]
+            or meta["chunkCount"] > 18
+            or len(payload) > MAX_CHUNK_BYTES
+            or meta.get("payloadBytes") != len(payload)
+            or not isinstance(meta.get("indexedItems"), int)
+            or isinstance(meta.get("indexedItems"), bool)
+            or source_index_start > 9_007_199_254_740_991 - MAX_CHUNK_ITEMS
+        ):
+            raise ValueError("chunk_metadata")
+
     lines = [_clean(l) for l in payload.decode("utf-8").splitlines()]
     if any(l.upper().startswith(PLAYLIST_MARKER) for l in lines):
         raise ValueError("playlist_body")
     lines = [l for l in lines if l and not l.startswith("#")]
-    if len(lines) > MAX_LINES or len(lines) != meta.get("count"):
+    max_lines = MAX_CHUNK_LINES if is_chunked else MAX_LINES
+    if len(lines) > max_lines or len(lines) != meta.get("count"):
         raise ValueError("count")
 
-    # Every extracted URL gets a stable 1-based position. An invalid meaningful
-    # line also reserves one position, so duplicates and invalid lines never
-    # renumber later entries. Multiple URLs on one line get consecutive indexes.
+    # Every extracted URL gets a stable position across all chunks of one
+    # submission. Invalid meaningful lines reserve a position, and multiple
+    # URLs on one line receive consecutive indexes.
     items: list[BatchItem] = []
-    source_index = 0
+    local_item_count = 0
+    source_index = source_index_start - 1
     for line in lines:
         found = extract_urls(line)
         if found:
             for url in found:
                 source_index += 1
-                if source_index > MAX_INDEXED_ITEMS:
+                local_item_count += 1
+                if local_item_count > (MAX_CHUNK_ITEMS if is_chunked else MAX_INDEXED_ITEMS):
                     raise ValueError("too_many_items")
                 items.append(BatchItem(source_index, url))
         else:
             source_index += 1
-            if source_index > MAX_INDEXED_ITEMS:
+            local_item_count += 1
+            if local_item_count > (MAX_CHUNK_ITEMS if is_chunked else MAX_INDEXED_ITEMS):
                 raise ValueError("too_many_items")
             items.append(BatchItem(source_index, None, "no_valid_url"))
-    return Batch(batch_id, items)
+    if is_chunked and local_item_count != meta.get("indexedItems"):
+        raise ValueError("indexed_count")
+    return Batch(
+        batch_id,
+        items,
+        meta.get("submissionGroup") if is_chunked else None,
+        meta.get("chunkIndex") if is_chunked else None,
+    )
 
 
 def read_incoming(store) -> tuple[list[Batch], list[str], list[str]]:
@@ -112,4 +151,10 @@ def read_incoming(store) -> tuple[list[Batch], list[str], list[str]]:
             valid.append(_load(store, batch_id))
         except Exception:
             invalid.append(batch_id)
+    # Chunk indexes, not hash-derived batch IDs, define original submission order.
+    valid.sort(key=lambda batch: (
+        batch.submission_group or batch.batch_id,
+        batch.chunk_index or 0,
+        batch.batch_id,
+    ))
     return valid, invalid, sorted(texts - metas)
