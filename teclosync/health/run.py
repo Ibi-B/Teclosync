@@ -188,6 +188,7 @@ def main(argv=None, checker=None, store=None) -> int:
         items = [batch_items[batch.batch_id][source_index]
                  for source_index in sorted(batch_items[batch.batch_id])]
         batch_reports.append({
+            "schema": 1,
             "batchId": batch.batch_id,
             "runId": run_id,
             "updatedAt": now.isoformat(),
@@ -196,6 +197,7 @@ def main(argv=None, checker=None, store=None) -> int:
         })
     for batch_id in invalid:
         batch_reports.append({
+            "schema": 1,
             "batchId": batch_id,
             "runId": run_id,
             "updatedAt": now.isoformat(),
