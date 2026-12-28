@@ -5,6 +5,7 @@ on:
     branches:
       - feature/teelosync-foundation
       - feat/h0-playlist-intake-pwa
+      - feat/h0-batch-indexed-health-results
   pull_request:
   workflow_dispatch:
 
