@@ -78,10 +78,10 @@ test("prepare returns a short-lived single-object presigned upload without readi
   assert.equal(result.uploadExpiresIn, 300);
   assert.equal(result.contentType, "text/plain; charset=utf-8");
   const upload = new URL(result.uploadUrl);
-  assert.equal(upload.hostname, ACCOUNT_ID + ".r2.cloudflarestorage.com");
-  assert.equal(upload.pathname, "/telclosync-state-store/telclosync/health/incoming/" + batchId + ".txt");
+  assert.equal(upload.hostname, "telclosync-state-store." + ACCOUNT_ID + ".r2.cloudflarestorage.com");
+  assert.equal(upload.pathname, "/telclosync/health/incoming/" + batchId + ".txt");
   assert.equal(upload.searchParams.get("X-Amz-Expires"), "300");
-  assert.equal(upload.searchParams.get("X-Amz-SignedHeaders"), "host");
+  assert.equal(upload.searchParams.get("X-Amz-SignedHeaders"), "content-type;host;x-amz-meta-sha256");
   assert.match(upload.searchParams.get("X-Amz-Signature"), /^[a-f0-9]{64}$/);
   assert.deepEqual(bindings.HEALTH_BUCKET.putCalls, []);
   assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
