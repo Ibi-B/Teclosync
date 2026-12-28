@@ -161,6 +161,7 @@ test("latest report exposes only allowlisted counts and fixed report keys", asyn
   }));
   bindings.HEALTH_BUCKET.objects.set("telclosync/health/reports/20261228T010000Z-123.json", JSON.stringify({
     runId: "20261228T010000Z-123", ok: 12, failed: 2, active: 12, dryRun: false,
+    reused: 4, inconclusive: 2, rateLimited: 2,
     manifest: { "secret-url": "https://u:p@example.com" },
     batchResults: [{ url: "https://source.example/secret" }]
   }));
@@ -169,6 +170,9 @@ test("latest report exposes only allowlisted counts and fixed report keys", asyn
   assert.equal(response.status, 200);
   assert.equal(result.summary.ok, 12);
   assert.equal(result.summary.failed, 2);
+  assert.equal(result.summary.reused, 4);
+  assert.equal(result.summary.inconclusive, 2);
+  assert.equal(result.summary.rateLimited, 2);
   assert.equal("manifest" in result, false);
   assert.equal(JSON.stringify(result).includes("secret-url"), false);
   assert.equal(JSON.stringify(result).includes("https://u:p@example.com"), false);
@@ -190,11 +194,17 @@ test("per-batch report returns indexed statuses and counts while dropping every 
     batchStatus: "processed",
     privateManifest: { url: "https://upstream-user:secret@provider.example/list.m3u" },
     items: [
-      { index: 1, status: "healthy", reasonCode: null, totalEntries: 45, channels: 40, vod: 5, url: "https://source.example/a", credentials: "secret" },
+      { index: 1, status: "healthy", reasonCode: null, totalEntries: 45, channels: 40, vod: 5,
+        sampledStreams: 10, samplePopulation: 240, samplePassed: 8, sampleFailed: 2,
+        sampleInconclusive: 0, sampleRequired: 2, samplePopulationComplete: true, reused: true,
+        url: "https://source.example/a", credentials: "secret" },
       { index: 2, status: "failed", reasonCode: "sample_failed", url: "https://source.example/b" },
       { index: 3, status: "duplicate", reasonCode: "duplicate_in_batch" },
       { index: 4, status: "invalid", reasonCode: "no_valid_url" },
-      { index: 5, status: "deferred", reasonCode: "time_budget" },
+      { index: 5, status: "deferred", reasonCode: "rate_limited", inconclusive: true,
+        sampledStreams: 10, samplePopulation: 240, samplePassed: 1, sampleFailed: 2,
+        sampleInconclusive: 7, sampleRequired: 2, samplePopulationComplete: true },
+      { index: 7, status: "deferred", reasonCode: "time_budget" },
       { index: 6, status: "admin", reasonCode: "bad", secret: "drop" }
     ]
   }));
@@ -203,11 +213,24 @@ test("per-batch report returns indexed statuses and counts while dropping every 
   assert.equal(response.status, 200);
   assert.equal(result.batchId, batchId);
   assert.deepEqual(result.items.map((item) => [item.index, item.status]), [
-    [1, "healthy"], [2, "failed"], [3, "duplicate"], [4, "invalid"], [5, "deferred"]
+    [1, "healthy"], [2, "failed"], [3, "duplicate"], [4, "invalid"],
+    [5, "deferred"], [7, "deferred"]
   ]);
   assert.deepEqual(
     [result.items[0].totalEntries, result.items[0].channels, result.items[0].vod],
     [45, 40, 5]
+  );
+  assert.deepEqual(
+    [result.items[0].sampledStreams, result.items[0].samplePopulation, result.items[0].samplePassed],
+    [10, 240, 8]
+  );
+  assert.equal(result.items[0].samplePopulationComplete, true);
+  assert.equal(result.items[0].reused, true);
+  assert.equal(result.items[4].reasonCode, "rate_limited");
+  assert.equal(result.items[4].inconclusive, true);
+  assert.deepEqual(
+    [result.items[4].sampledStreams, result.items[4].sampleInconclusive],
+    [10, 7]
   );
   assert.equal("totalEntries" in result.items[1], false);
   assert.doesNotMatch(JSON.stringify(result), /provider\\.example|source\\.example|upstream-user|credentials|secret/);

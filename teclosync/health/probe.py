@@ -1,6 +1,9 @@
 from __future__ import annotations
 import json, math, os, random, re, threading, time, urllib.request
 from collections import defaultdict
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit, parse_qs
 
 UA = os.environ.get("TECLOSYNC_HEALTH_UA", "VLC/3.0.20 LibVLC/3.0.20")
@@ -9,10 +12,23 @@ PER_HOST = 2
 MAX_PLAYLIST_BYTES = 120_000_000
 PLAYLIST_DEADLINE = 40
 MAX_SAMPLE = 10
+try:
+    HOST_MIN_INTERVAL_SECONDS = max(0.05, min(120.0, float(os.environ.get("TECLOSYNC_HEALTH_HOST_INTERVAL_SECONDS", "1.0"))))
+except ValueError:
+    HOST_MIN_INTERVAL_SECONDS = 1.0
+try:
+    HOST_BACKOFF_SECONDS = max(1.0, min(900.0, float(os.environ.get("TECLOSYNC_HEALTH_HOST_BACKOFF_SECONDS", "60"))))
+except ValueError:
+    HOST_BACKOFF_SECONDS = 60.0
 _locks: dict[str, threading.Semaphore] = defaultdict(lambda: threading.Semaphore(PER_HOST))
+_host_rates: dict[str, dict] = {}
 _guard = threading.Lock()
 _URL_RE = re.compile(r"""https?://[^\s<>"'\[\]()]+""", re.IGNORECASE)
 _GROUP_RE = re.compile(r'group-title\s*=\s*"([^"]*)"', re.IGNORECASE)
+
+
+class HostRateLimited(Exception):
+    """The upstream explicitly throttled a request; retry without failing the source."""
 
 
 def _sem(host: str) -> threading.Semaphore:
@@ -20,8 +36,117 @@ def _sem(host: str) -> threading.Semaphore:
         return _locks[host]
 
 
+def _host_rate(host: str) -> dict:
+    key = (host or "").strip().lower()
+    with _guard:
+        return _host_rates.setdefault(key, {
+            "lock": threading.Lock(),
+            "next_request": 0.0,
+            "blocked_until": 0.0,
+            "blocked_until_epoch": 0.0,
+        })
+
+
+def restore_host_backoff(persisted: dict | None) -> None:
+    """Restore unexpired per-host Retry-After cooldowns from the private health ledger."""
+    if not isinstance(persisted, dict):
+        return
+    wall_now = time.time()
+    mono_now = time.monotonic()
+    for host, until_epoch in persisted.items():
+        if not isinstance(host, str) or not isinstance(until_epoch, (int, float)) or isinstance(until_epoch, bool):
+            continue
+        remaining = max(0.0, min(900.0, float(until_epoch) - wall_now))
+        if remaining <= 0:
+            continue
+        state = _host_rate(host)
+        with state["lock"]:
+            state["blocked_until"] = max(state["blocked_until"], mono_now + remaining)
+            state["blocked_until_epoch"] = max(state["blocked_until_epoch"], wall_now + remaining)
+
+
+def host_backoff_snapshot() -> dict[str, float]:
+    """Return only unexpired cooldowns; ordinary per-request spacing is process-local."""
+    wall_now = time.time()
+    mono_now = time.monotonic()
+    result = {}
+    with _guard:
+        items = list(_host_rates.items())
+    for host, state in items:
+        with state["lock"]:
+            remaining = state["blocked_until"] - mono_now
+            if remaining > 0:
+                result[host] = wall_now + remaining
+    return result
+
+
+def _wait_for_host_slot(host: str) -> None:
+    state = _host_rate(host)
+    while True:
+        with state["lock"]:
+            now = time.monotonic()
+            scheduled = max(now, state["next_request"], state["blocked_until"])
+            delay = scheduled - now
+            if delay <= 0:
+                state["next_request"] = now + HOST_MIN_INTERVAL_SECONDS
+                return
+        # Re-check after sleeping: another in-flight request may have extended
+        # the host cooldown with a new Retry-After response.
+        time.sleep(delay)
+
+
+class _RateLimitedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = urlsplit(newurl).netloc.lower()
+        if host:
+            _wait_for_host_slot(host)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _rate_limited_urlopen(request, timeout):
+    opener = urllib.request.build_opener(_RateLimitedRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
+def _retry_after_seconds(value: str | None) -> float:
+    if value:
+        try:
+            return max(0.0, min(900.0, float(value.strip())))
+        except (TypeError, ValueError):
+            try:
+                at = parsedate_to_datetime(value)
+                if at.tzinfo is None:
+                    at = at.replace(tzinfo=timezone.utc)
+                return max(0.0, min(900.0, at.timestamp() - time.time()))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return HOST_BACKOFF_SECONDS
+
+
+def _defer_host(host: str, seconds: float) -> None:
+    state = _host_rate(host)
+    with state["lock"]:
+        bounded = max(0.0, min(900.0, seconds))
+        state["blocked_until"] = max(state["blocked_until"], time.monotonic() + bounded)
+        state["blocked_until_epoch"] = max(state["blocked_until_epoch"], time.time() + bounded)
+
+
 def _open(url: str, timeout: float = TIMEOUT):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout)
+    host = urlsplit(url).netloc.lower()
+    _wait_for_host_slot(host)
+    try:
+        return _rate_limited_urlopen(
+            urllib.request.Request(url, headers={"User-Agent": UA}),
+            timeout=timeout,
+        )
+    except HTTPError as error:
+        if error.code == 429:
+            retry_after = error.headers.get("Retry-After") if error.headers else None
+            throttled_url = getattr(error, "url", url)
+            throttled_host = urlsplit(throttled_url).netloc.lower() or host
+            _defer_host(throttled_host, _retry_after_seconds(retry_after))
+            raise HostRateLimited("upstream rate limited the request") from error
+        raise
 
 
 def valid_stream(head: bytes, content_type: str = "") -> bool:
@@ -38,11 +163,13 @@ def valid_stream(head: bytes, content_type: str = "") -> bool:
     return ct.startswith(("audio/", "video/")) or "mpegurl" in ct
 
 
-def probe_stream(url: str) -> bool:
+def probe_stream(url: str) -> bool | None:
     with _sem(urlsplit(url).netloc):
         try:
             with _open(url) as r:
                 return valid_stream(r.read(4096), r.headers.get("Content-Type", ""))
+        except HostRateLimited:
+            return None
         except Exception:
             return False
 
@@ -57,6 +184,8 @@ def xtream_precheck(url: str) -> bool | None:
     try:
         with _sem(p.netloc), _open(api, TIMEOUT * 2) as r:
             info = json.loads(r.read(200_000))["user_info"]
+    except HostRateLimited:
+        raise
     except Exception:
         return None
     if not isinstance(info, dict):
@@ -107,16 +236,39 @@ def sample_live(lines, k: int = MAX_SAMPLE) -> list[str]:
     return pool
 
 
-def check_streams(streams: list[str], min_pass: float = 0.2, probe=probe_stream) -> bool:
+def check_streams_report(
+    streams: list[str],
+    min_pass: float = 0.2,
+    probe=probe_stream,
+) -> dict:
+    """Probe every selected sample and report passed, failed and inconclusive counts."""
     need = max(1, math.ceil(min_pass * len(streams)))
-    passed = 0
-    for i, s in enumerate(streams):
-        passed += bool(probe(s))
-        if passed >= need:
-            return True
-        if passed + (len(streams) - i - 1) < need:
-            return False
-    return False
+    passed = failed = inconclusive = 0
+    for stream in streams:
+        try:
+            result = probe(stream)
+        except HostRateLimited:
+            result = None
+        if result is None:
+            inconclusive += 1
+        elif result:
+            passed += 1
+        else:
+            failed += 1
+    healthy = passed >= need
+    return {
+        "healthy": healthy,
+        "sampled_streams": len(streams),
+        "sample_passed": passed,
+        "sample_failed": failed,
+        "sample_inconclusive": inconclusive,
+        "sample_required": need,
+        "inconclusive": bool(not healthy and inconclusive),
+    }
+
+
+def check_streams(streams: list[str], min_pass: float = 0.2, probe=probe_stream) -> bool:
+    return bool(check_streams_report(streams, min_pass, probe)["healthy"])
 
 
 def _entry_urls(line: str) -> list[str]:
@@ -132,12 +284,38 @@ def _entry_urls(line: str) -> list[str]:
     return found
 
 
+def _rate_limited_report() -> dict:
+    return {
+        "healthy": False,
+        "inconclusive": True,
+        "reason_code": "rate_limited",
+        "total_entries": None,
+        "channels": None,
+        "vod": None,
+        "sampled_streams": 0,
+        "sample_population": 0,
+        "sample_passed": 0,
+        "sample_failed": 0,
+        "sample_inconclusive": 0,
+        "sample_required": 0,
+        "sample_population_complete": False,
+    }
+
+
 def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict:
-    """Probe a playlist and return only safe status codes and counts-only entry metadata."""
-    if xtream_precheck(url) is False:
+    """Probe one playlist, sample at most ten streams, and report exact sample coverage."""
+    try:
+        auth = xtream_precheck(url)
+    except HostRateLimited:
+        return _rate_limited_report()
+    if auth is False:
         return {
             "healthy": False, "reason_code": "xtream_auth_failed",
             "total_entries": None, "channels": None, "vod": None,
+            "sampled_streams": 0, "sample_population": 0,
+            "sample_passed": 0, "sample_failed": 0,
+            "sample_inconclusive": 0, "sample_required": 0,
+            "sample_population_complete": False,
         }
 
     entries = live = vod = 0
@@ -155,6 +333,10 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
                 return {
                     "healthy": False, "reason_code": "invalid_content",
                     "total_entries": None, "channels": None, "vod": None,
+                    "sampled_streams": 0, "sample_population": 0,
+                    "sample_passed": 0, "sample_failed": 0,
+                    "sample_inconclusive": 0, "sample_required": 0,
+                    "sample_population_complete": False,
                 }
 
             for raw in response:
@@ -185,8 +367,8 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
                     else:
                         all_classified = False
 
-                    # Preserve the historical behavior: probe live and unclassified
-                    # entries, while excluding explicitly identified VOD records.
+                    # VOD entries are excluded from playback sampling. N below is
+                    # the complete live/unclassified candidate population.
                     if category != "vod":
                         sampled_live += 1
                         if len(pool) < MAX_SAMPLE:
@@ -194,10 +376,17 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
                         elif (slot := random.randrange(sampled_live)) < MAX_SAMPLE:
                             pool[slot] = stream_url
                 current_extinf = ""
+    except HostRateLimited:
+        return _rate_limited_report()
     except Exception:
+        complete = False
         return {
             "healthy": False, "reason_code": "fetch_failed",
             "total_entries": None, "channels": None, "vod": None,
+            "sampled_streams": 0, "sample_population": 0,
+            "sample_passed": 0, "sample_failed": 0,
+            "sample_inconclusive": 0, "sample_required": 0,
+            "sample_population_complete": complete,
         }
 
     total_count = entries if complete else None
@@ -208,6 +397,10 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
         return {
             "healthy": False, "reason_code": "scan_limited" if not complete else "empty_playlist",
             "total_entries": total_count, "channels": None, "vod": None,
+            "sampled_streams": 0, "sample_population": 0,
+            "sample_passed": 0, "sample_failed": 0,
+            "sample_inconclusive": 0, "sample_required": 0,
+            "sample_population_complete": complete,
         }
     if not pool:
         return {
@@ -215,22 +408,41 @@ def playlist_report(url: str, min_pass: float = 0.2, probe=probe_stream) -> dict
             "total_entries": total_count,
             "channels": classified_channels,
             "vod": classified_vod,
+            "sampled_streams": 0, "sample_population": sampled_live,
+            "sample_passed": 0, "sample_failed": 0,
+            "sample_inconclusive": 0, "sample_required": 0,
+            "sample_population_complete": complete,
         }
+
     try:
-        ok = check_streams(pool, min_pass, probe)
+        sample = check_streams_report(pool, min_pass, probe)
     except Exception:
         return {
             "healthy": False, "reason_code": "probe_error",
-            "total_entries": total_count, "channels": classified_channels, "vod": classified_vod,
+            "total_entries": total_count, "channels": classified_channels,
+            "vod": classified_vod, "sampled_streams": len(pool),
+            "sample_population": sampled_live, "sample_passed": 0,
+            "sample_failed": 0, "sample_inconclusive": len(pool),
+            "sample_required": max(1, math.ceil(min_pass * len(pool))),
+            "sample_population_complete": complete,
         }
+    healthy = bool(sample["healthy"])
+    inconclusive = bool(sample["inconclusive"])
     return {
-        "healthy": bool(ok),
-        "reason_code": None if ok else "sample_failed",
+        "healthy": healthy,
+        "inconclusive": inconclusive,
+        "reason_code": None if healthy else ("rate_limited" if inconclusive else "sample_failed"),
         "total_entries": total_count,
         "channels": classified_channels,
         "vod": classified_vod,
+        "sampled_streams": sample["sampled_streams"],
+        "sample_population": sampled_live,
+        "sample_passed": sample["sample_passed"],
+        "sample_failed": sample["sample_failed"],
+        "sample_inconclusive": sample["sample_inconclusive"],
+        "sample_required": sample["sample_required"],
+        "sample_population_complete": complete,
     }
-
 
 def playlist_ok(url: str, min_pass: float = 0.2, probe=probe_stream) -> bool:
     """Backward-compatible boolean interface."""

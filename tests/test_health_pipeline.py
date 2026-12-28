@@ -260,6 +260,122 @@ class RunTests(unittest.TestCase):
             serialized = st.get("reports/batches/persisted.json").decode()
             self.assertNotIn("h1.example", serialized)
             self.assertNotIn("password", serialized)
+    def test_deadline_deferral_is_resolved_in_the_original_batch_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = LocalStore(d)
+            put_batch(st, "resume", [U1])
+            code, first = go(st, True, "--apply", "--max-seconds", "0")
+            self.assertEqual((first["deferred"], first["checked"]), (1, 0))
+            original = json.loads(st.get("reports/batches/resume.json"))
+            self.assertEqual(original["items"][0]["status"], "deferred")
+
+            def verified(_url):
+                return {
+                    "healthy": True, "reason_code": None,
+                    "total_entries": 12, "channels": 10, "vod": 2,
+                    "sampled_streams": 10, "sample_population": 46,
+                    "sample_passed": 8, "sample_failed": 2,
+                    "sample_inconclusive": 0, "sample_required": 2,
+                    "sample_population_complete": True,
+                }
+
+            code, second = go(st, True, "--apply", checker=verified)
+            self.assertEqual((second["checked"], second["ok"], second["failed"]), (1, 1, 0))
+            updated = json.loads(st.get("reports/batches/resume.json"))
+            self.assertEqual(updated["items"][0]["status"], "healthy")
+            self.assertEqual(updated["items"][0]["sampledStreams"], 10)
+            self.assertEqual(updated["items"][0]["samplePopulation"], 46)
+            ledger, _, _ = state.load(st)
+            self.assertEqual(ledger.entries[key(U1)].batch_ref, {"batchId": "resume", "index": 1})
+
+    def test_rate_limited_probe_stays_pending_and_is_not_counted_as_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = LocalStore(d)
+            put_batch(st, "limited", [U1])
+
+            def limited(_url):
+                return {
+                    "healthy": False, "inconclusive": True,
+                    "reason_code": "rate_limited",
+                    "sampled_streams": 10, "sample_population": 200,
+                    "sample_passed": 1, "sample_failed": 2,
+                    "sample_inconclusive": 7, "sample_required": 2,
+                    "sample_population_complete": True,
+                }
+
+            code, first = go(st, True, "--apply", checker=limited)
+            self.assertEqual((first["checked"], first["inconclusive"], first["rateLimited"]), (1, 1, 1))
+            self.assertEqual((first["failed"], first["ok"]), (0, 0))
+            batch = json.loads(st.get("reports/batches/limited.json"))
+            self.assertEqual(batch["items"][0]["status"], "deferred")
+            self.assertEqual(batch["items"][0]["reasonCode"], "rate_limited")
+            ledger, _, _ = state.load(st)
+            entry = ledger.entries[key(U1)]
+            self.assertEqual((entry.fails, entry.state, entry.last_checked), (0, "pending", None))
+
+            def verified(_url):
+                return {"healthy": True, "reason_code": None, "total_entries": 10,
+                        "channels": 10, "vod": 0, "sampled_streams": 10,
+                        "sample_population": 10, "sample_passed": 10,
+                        "sample_failed": 0, "sample_inconclusive": 0,
+                        "sample_required": 2, "sample_population_complete": True}
+
+            code, second = go(st, True, "--apply", checker=verified)
+            self.assertEqual((second["checked"], second["ok"]), (1, 1))
+            batch = json.loads(st.get("reports/batches/limited.json"))
+            self.assertEqual(batch["items"][0]["status"], "healthy")
+            self.assertEqual(batch["items"][0]["samplePassed"], 10)
+
+    def test_recent_healthy_result_is_reused_with_sample_coverage(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = LocalStore(d)
+            put_batch(st, "initial", [U1])
+
+            def verified(_url):
+                return {"healthy": True, "reason_code": None, "total_entries": 10,
+                        "channels": 10, "vod": 0, "sampled_streams": 10,
+                        "sample_population": 240, "sample_passed": 9,
+                        "sample_failed": 1, "sample_inconclusive": 0,
+                        "sample_required": 2, "sample_population_complete": True}
+
+            go(st, True, "--apply", checker=verified)
+            put_batch(st, "duplicate-later", [U1])
+            calls = []
+            code, summary = go(st, True, "--apply", checker=lambda url: calls.append(url) or False)
+            self.assertEqual(calls, [])
+            self.assertEqual((summary["checked"], summary["reused"]), (0, 1))
+            report = json.loads(st.get("reports/batches/duplicate-later.json"))
+            self.assertEqual(report["items"][0]["status"], "duplicate")
+            self.assertTrue(report["items"][0]["reused"])
+            self.assertEqual((report["items"][0]["sampledStreams"], report["items"][0]["samplePopulation"]), (10, 240))
+
+
+    def test_replay_after_state_commit_before_move_keeps_original_result(self):
+        class FailFirstMove(LocalStore):
+            failed = False
+            def move(self, src, dst):
+                if not self.failed:
+                    self.failed = True
+                    raise OSError("simulated crash before first incoming move")
+                return super().move(src, dst)
+
+        with tempfile.TemporaryDirectory() as d:
+            put_batch(LocalStore(d), "crash-replay", [U1])
+            with self.assertRaises(OSError):
+                go(FailFirstMove(d), True, "--apply", checker=lambda _url: True)
+
+            st = LocalStore(d)
+            self.assertEqual(len(st.list_keys("incoming")), 2)
+            ledger, _, _ = state.load(st)
+            self.assertEqual(ledger.entries[key(U1)].batch_ref, {"batchId": "crash-replay", "index": 1})
+
+            code, second = go(st, True, "--apply", checker=lambda _url: False)
+            self.assertEqual(code, 0)
+            report = json.loads(st.get("reports/batches/crash-replay.json"))
+            self.assertEqual(report["items"][0]["status"], "healthy")
+            self.assertTrue(report["items"][0]["reused"])
+            self.assertEqual(st.list_keys("incoming"), [])
+
     def test_deadline_defers_but_saves_pending(self):
         with tempfile.TemporaryDirectory() as d:
             st = LocalStore(d)
