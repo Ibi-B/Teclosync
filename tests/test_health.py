@@ -121,13 +121,13 @@ class ProbeTests(unittest.TestCase):
             return probe.playlist_report("https://cdn.example/catalogue.m3u", probe=stream_probe)
 
     def test_playlist_report_returns_counts_when_all_entries_are_classifiable(self):
-        body = (
-            '#EXTM3U\\n'
-            '#EXTINF:-1 group-title="News",Live channel\\n'
-            'https://cdn.example/live/1.ts\\n'
-            '#EXTINF:-1 group-title="Movies",Film\\n'
-            'https://cdn.example/movie/2.mp4\\n'
-        ).encode()
+        body = ("\n".join([
+            "#EXTM3U",
+            '#EXTINF:-1 group-title="News",Live channel',
+            "https://cdn.example/live/1.ts",
+            '#EXTINF:-1 group-title="Movies",Film',
+            "https://cdn.example/movie/2.mp4",
+        ]) + "\n").encode()
         result = self._playlist_report(body)
         self.assertEqual(result, {
             "healthy": True, "reason_code": None,
@@ -135,7 +135,11 @@ class ProbeTests(unittest.TestCase):
         })
 
     def test_playlist_report_uses_null_category_counts_when_not_classifiable(self):
-        body = b"#EXTM3U\\n#EXTINF:-1,Unknown\\nhttps://cdn.example/item/1.bin\\n"
+        body = "\n".join([
+            "#EXTM3U",
+            "#EXTINF:-1,Unknown",
+            "https://cdn.example/item/1.bin",
+        ]).encode()
         result = self._playlist_report(body)
         self.assertTrue(result["healthy"])
         self.assertEqual(result["total_entries"], 1)
@@ -143,13 +147,16 @@ class ProbeTests(unittest.TestCase):
         self.assertIsNone(result["vod"])
 
     def test_playlist_report_failure_has_safe_reason_code_and_counts_only(self):
-        body = b"#EXTM3U\\n#EXTINF:-1 group-title=\\"News\\",Live\\nhttps://cdn.example/live/1.ts\\n"
+        body = "\n".join([
+            "#EXTM3U",
+            '#EXTINF:-1 group-title="News",Live',
+            "https://cdn.example/live/1.ts",
+        ]).encode()
         result = self._playlist_report(body, stream_probe=lambda _: False)
         self.assertFalse(result["healthy"])
         self.assertEqual(result["reason_code"], "sample_failed")
         self.assertEqual((result["total_entries"], result["channels"], result["vod"]), (1, 1, 0))
         self.assertNotIn("cdn.example", json.dumps(result))
-
 
 if __name__ == "__main__":
     unittest.main()
