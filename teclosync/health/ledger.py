@@ -73,6 +73,8 @@ class Ledger:
         return True
 
     def reusable(self, k: str, now: datetime, max_age: timedelta) -> bool:
+        if max_age <= timedelta(0):
+            return False
         e = self.entries[k]
         if e.state != "active" or not e.last_checked or not e.last_result:
             return False

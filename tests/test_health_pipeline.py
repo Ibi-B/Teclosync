@@ -286,7 +286,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(updated["items"][0]["sampledStreams"], 10)
             self.assertEqual(updated["items"][0]["samplePopulation"], 46)
             ledger, _, _ = state.load(st)
-            self.assertEqual(ledger.entries[key(U1)].batch_ref, {"batchId": "resume", "index": 1})
+            self.assertIsNone(ledger.entries[key(U1)].batch_ref)
 
     def test_rate_limited_probe_stays_pending_and_is_not_counted_as_failure(self):
         with tempfile.TemporaryDirectory() as d:

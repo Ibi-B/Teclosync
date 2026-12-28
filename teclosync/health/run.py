@@ -152,8 +152,8 @@ def main(argv=None, checker=None, store=None) -> int:
     ap.add_argument("--max-seconds", type=float, default=2100)
     ap.add_argument("--reuse-hours", type=float, default=DEFAULT_REUSE_HOURS)
     args = ap.parse_args(argv)
-    if not (0 < args.reuse_hours <= 168):
-        ap.error("--reuse-hours must be greater than 0 and no more than 168")
+    if not (0 <= args.reuse_hours <= 168):
+        ap.error("--reuse-hours must be between 0 and 168 (0 disables reuse)")
     reuse_age = timedelta(hours=args.reuse_hours)
     check = checker or probe.playlist_report
     store = store or _store(args)
@@ -164,6 +164,18 @@ def main(argv=None, checker=None, store=None) -> int:
     valid, invalid, uncommitted = read_incoming(store)
     leftovers = [b for b in uncommitted if any(store.get(f"{d}/{b}.meta.json") is not None for d in ("processed", "rejected"))]
     pending_uploads = len(uncommitted) - len(leftovers)
+
+    # A batch reference is needed only while the batch's incoming files still exist
+    # (crash recovery) or while its source has no definitive result yet. Once a
+    # definitive result exists and the batch has left incoming, its report already
+    # holds that result, so the reference is dropped and the report is not rewritten.
+    incoming_ids = {b.batch_id for b in valid}
+    cleared_refs = 0
+    for entry in ledger.entries.values():
+        ref = entry.batch_ref
+        if ref and entry.last_result is not None and ref.get("batchId") not in incoming_ids:
+            entry.batch_ref = None
+            cleared_refs += 1
 
     added = dupes = bad_lines = 0
     batch_items: dict[str, dict[int, dict]] = {}
@@ -286,6 +298,7 @@ def main(argv=None, checker=None, store=None) -> int:
                 batch_items[batch_ref["batchId"]][batch_ref["index"]] = result_item
             elif batch_ref and args.apply:
                 # A deferred result may belong to a batch processed in an earlier run.
+                # The reference stays: this source still has no definitive result.
                 _update_saved_batch_report(store, batch_ref, result_item, run_id, now)
             continue
 
@@ -298,9 +311,14 @@ def main(argv=None, checker=None, store=None) -> int:
                 result,
             )
             if batch_ref["batchId"] in batch_items:
+                # Processed in this run: keep the reference until the batch has left
+                # incoming, so an interrupted run can be replayed; the next run drops it.
                 batch_items[batch_ref["batchId"]][batch_ref["index"]] = result_item
             elif args.apply:
+                # The batch was processed earlier: write the definitive result into its
+                # report once, then drop the reference so later checks leave it alone.
                 _update_saved_batch_report(store, batch_ref, result_item, run_id, now)
+                ledger.clear_batch_ref(item_key)
 
     ledger.host_backoff = probe.host_backoff_snapshot()
     purged = ledger.purge(now)
@@ -346,15 +364,15 @@ def main(argv=None, checker=None, store=None) -> int:
     batch_reports.sort(key=lambda report: report["batchId"])
 
     if args.apply:
-        # Batch references remain attached to their canonical ledger entry. Every
-        # later definitive check refreshes the originating batch report; this also
-        # makes a crash between state commit and incoming-object move idempotent.
+        # Batch references stay attached to their ledger entry until the source has a
+        # definitive result and its batch has left incoming; this also makes a crash
+        # between state commit and incoming-object move idempotent.
         for batch_report in batch_reports:
             store.put(
                 f"reports/batches/{batch_report['batchId']}.json",
                 json.dumps(batch_report, sort_keys=True).encode(),
             )
-        if valid or invalid or results or purged:
+        if valid or invalid or results or purged or cleared_refs:
             try:
                 state.save(store, ledger, manifest, run_id, pointer)
             except state.StateConflict:
