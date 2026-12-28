@@ -102,10 +102,37 @@ test("latest report exposes only allowlisted counts and fixed report keys", asyn
   assert.equal(result.summary.failed, 2);
   assert.equal("manifest" in result, false);
   assert.equal(JSON.stringify(result).includes("secret-url"), false);
+  assert.equal(JSON.stringify(result).includes("https://u:p@example.com"), false);
   assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, [
     "telclosync/health/reports/current.json",
     "telclosync/health/reports/20261228T010000Z-123.json"
   ]);
+});
+
+test("worker never reads incoming objects and has no catalogue, manifest or live-state endpoint", async () => {
+  const bindings = env();
+  const upstream = "https://upstream-user:top-secret@provider.example/get.php?username=alice&password=hunter2";
+  const accepted = await handleRequest(post({
+    submissionKey: "client-key-1234567890",
+    text: upstream
+  }), bindings);
+  const receipt = await accepted.text();
+  assert.equal(accepted.status, 201);
+  assert.doesNotMatch(receipt, /upstream-user|top-secret|provider\.example|alice|hunter2|get\.php/);
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
+  assert.ok(bindings.HEALTH_BUCKET.putCalls.every((key) => key.startsWith("telclosync/health/incoming/")));
+
+  for (const path of [
+    "/api/catalogue",
+    "/api/health/manifest",
+    "/api/health/incoming",
+    "/api/state/current",
+    "/api/state/manifest"
+  ]) {
+    const response = await handleRequest(new Request("https://intake.example" + path), bindings);
+    assert.equal(response.status, 404, path);
+  }
+  assert.deepEqual(bindings.HEALTH_BUCKET.getCalls, []);
 });
 
 test("arbitrary API paths and unsupported methods are not exposed", async () => {
