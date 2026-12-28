@@ -159,7 +159,7 @@ class PrivatePublishTests(unittest.TestCase):
             self.publish(client, directory)
         self.assertEqual(client.gets, ['private/current.json'])
 
-    def test_prune_keeps_three_newest_and_the_current_release(self):
+    def test_prune_keeps_only_current_private_release(self):
         client = FakeS3()
         for old in ('20261224T000001Z', '20261224T000002Z', '20261224T000003Z'):
             client.objects[f'private/releases/{old}/catalogue.json'] = (b'1', {})
@@ -169,9 +169,11 @@ class PrivatePublishTests(unittest.TestCase):
         remaining = {
             key.split('/')[2] for key in client.objects if key.startswith('private/releases/')
         }
-        self.assertEqual(len(remaining), 3)
+        self.assertEqual(len(remaining), 1)
         self.assertIn(RUN_ID, remaining)
         self.assertNotIn('20261224T000001Z', remaining)
+        self.assertNotIn('20261224T000002Z', remaining)
+        self.assertNotIn('20261224T000003Z', remaining)
         self.assertEqual(stats['pruned_releases'], 1)
         self.assertIn('telclosync/state/releases/keep/teclo-sync.db', client.objects)
 
