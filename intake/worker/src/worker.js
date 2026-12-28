@@ -106,18 +106,26 @@ async function batchIdentity(metadata) {
   return "h0-" + digest.slice(0, 32);
 }
 
-async function presignedPutUrl(env, objectKey) {
+async function presignedPutUrl(env, objectKey, metadataSha256) {
   const accountId = String(env.R2_ACCOUNT_ID || "").trim();
   const accessKeyId = String(env.R2_ACCESS_KEY_ID || "").trim();
   const secretAccessKey = env.R2_SECRET_ACCESS_KEY;
   if (!accountId || !/^[a-f0-9]{32}$/i.test(accountId) ||
-      !accessKeyId || typeof secretAccessKey !== "string" || !secretAccessKey) {
+      !accessKeyId || typeof secretAccessKey !== "string" || !secretAccessKey ||
+      typeof metadataSha256 !== "string" || !/^[a-f0-9]{64}$/.test(metadataSha256)) {
     throw new Error("r2_signing_not_configured");
   }
 
-  const host = accountId + ".r2.cloudflarestorage.com";
   const bucket = String(env.R2_BUCKET_NAME || DEFAULT_BUCKET);
-  const canonicalUri = "/" + awsEncode(bucket) + "/" + objectKey.split("/").map(awsEncode).join("/");
+  const host = bucket + "." + accountId + ".r2.cloudflarestorage.com";
+  const canonicalUri = "/" + objectKey.split("/").map(awsEncode).join("/");
+  const contentType = "text/plain; charset=utf-8";
+  const metadataHeader = "x-amz-meta-sha256";
+  const signedHeaders = "content-type;host;x-amz-meta-sha256";
+  const canonicalHeaders =
+    "content-type:" + contentType + "\n" +
+    "host:" + host + "\n" +
+    metadataHeader + ":" + metadataSha256 + "\n";
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
@@ -127,7 +135,7 @@ async function presignedPutUrl(env, objectKey) {
     ["X-Amz-Credential", accessKeyId + "/" + scope],
     ["X-Amz-Date", amzDate],
     ["X-Amz-Expires", String(PRESIGN_SECONDS)],
-    ["X-Amz-SignedHeaders", "host"],
+    ["X-Amz-SignedHeaders", signedHeaders],
     ["X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD"]
   ]);
   const query = canonicalQuery(params);
@@ -135,8 +143,8 @@ async function presignedPutUrl(env, objectKey) {
     "PUT",
     canonicalUri,
     query,
-    "host:" + host + "\n",
-    "host",
+    canonicalHeaders,
+    signedHeaders,
     "UNSIGNED-PAYLOAD"
   ].join("\n");
   const stringToSign = [
