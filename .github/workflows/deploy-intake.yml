@@ -1,0 +1,103 @@
+name: Deploy Teclosync intake Worker
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teclosync-intake-worker-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy production intake Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Reject dispatches outside main
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::This workflow can only deploy from refs/heads/main."
+          exit 1
+
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate required GitHub Actions secrets
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          INTAKE_TOKEN: ${{ secrets.INTAKE_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          required=(
+            CLOUDFLARE_API_TOKEN
+            CLOUDFLARE_ACCOUNT_ID
+            INTAKE_TOKEN
+            R2_ACCOUNT_ID
+            R2_ACCESS_KEY_ID
+            R2_SECRET_ACCESS_KEY
+          )
+          missing=()
+          for name in "${required[@]}"; do
+            if [[ -z "${!name:-}" ]]; then
+              printf '::error::Missing required repository secret: %s\n' "$name"
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Add the missing values under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Deploy Worker and synchronize runtime secrets
+        id: deploy
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: intake/worker
+          wranglerVersion: "4"
+          # wrangler-action uploads the listed secrets before running its main command.
+          # Bootstrap the Worker only when it has no deployment yet.
+          preCommands: >-
+            if ! npx wrangler deployments list --json >/dev/null 2>&1; then
+              echo "No existing Worker deployment; bootstrapping it before secret synchronization." &&
+              npx wrangler deploy;
+            fi
+          command: deploy
+          secrets: |
+            INTAKE_TOKEN
+            R2_ACCOUNT_ID
+            R2_ACCESS_KEY_ID
+            R2_SECRET_ACCESS_KEY
+        env:
+          INTAKE_TOKEN: ${{ secrets.INTAKE_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+      - name: Add deployment URL to run summary
+        if: ${{ success() }}
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          {
+            echo "## Teclosync intake Worker deployment"
+            echo
+            if [[ -n "$DEPLOYMENT_URL" ]]; then
+              echo "Worker URL: $DEPLOYMENT_URL"
+            else
+              echo "Deployment completed. See the Wrangler output above for the Worker URL."
+            fi
+            echo
+            echo "The four runtime Worker secrets were synchronized from GitHub Actions secrets."
+          } >> "$GITHUB_STEP_SUMMARY"
