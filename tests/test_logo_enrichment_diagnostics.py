@@ -6,15 +6,28 @@ import unittest
 
 from teclosync import refresh
 
-NAMES = list(refresh.LOGO_UPSTREAM_URLS)
 URLS = refresh.LOGO_UPSTREAM_URLS
-GOOD_BODY = json.dumps([{'id': 'x'}])
+CDN = 'https://cdn.worldwide-tv.dev/database/logos/'
+
+WW_LOGOS = [{'channel': 'c', 'iptv': 'A.fr', 'parent': None, 'variant': None, 'url': CDN + 'c.png'}]
+WW_CHANNELS_ENVELOPE = {'version': 3, 'channels': [{'id': 'c', 'iptv': 'A.fr', 'iptv_ids': ['A.fr']}]}
+IPTV_LOGOS = [{
+    'channel': 'A.fr', 'feed': None, 'in_use': True, 'tags': [], 'width': 512,
+    'height': 512, 'format': 'PNG', 'url': 'https://i.example.org/a.png',
+}]
+IPTV_CHANNELS = [{'id': 'A.fr', 'name': 'A', 'country': 'FR', 'closed': None}]
+GOOD = {
+    'worldwide_logos': WW_LOGOS,
+    'worldwide_channels': WW_CHANNELS_ENVELOPE,
+    'iptv_logos': IPTV_LOGOS,
+    'iptv_channels': IPTV_CHANNELS,
+}
 
 
 class FakeResponse:
-    def __init__(self, status=200, body=GOOD_BODY, content_type='application/json'):
+    def __init__(self, status=200, body=None, content_type='application/json'):
         self.status = status
-        self.body = body
+        self.body = body if isinstance(body, str) else json.dumps(body)
         self.headers = {'Content-Type': content_type} if content_type is not None else {}
 
     async def text(self, **kwargs):
@@ -35,7 +48,9 @@ class FakeSession:
     def get(self, url, **kwargs):
         self.calls.append((url, kwargs))
         name = next(key for key, value in URLS.items() if value == url)
-        return self.overrides.get(name, FakeResponse())
+        if name in self.overrides:
+            return self.overrides[name]
+        return FakeResponse(body=GOOD[name])
 
 
 def load(session):
@@ -72,7 +87,7 @@ class UpstreamDiagnosticsTests(unittest.TestCase):
         self.assertNotIn('SECRET-BODY', json.dumps(failures))
 
     def test_wrong_top_level_shape_reports_type_and_keys(self):
-        body = json.dumps({'logos': [], 'count': 0, 'generated': 'now'})
+        body = {'logos': [], 'count': 0, 'generated': 'now'}
         session = FakeSession({'worldwide_logos': FakeResponse(200, body)})
         index, failures = load(session)
         self.assertIsNone(index)
@@ -113,37 +128,146 @@ class UpstreamDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(index)
         self.assertEqual({'iptv_logos': 'ConnectionResetError'}, failures)
 
-    def test_report_carries_the_failure_details(self):
-        saved = {
+
+class EnvelopeAndRowTests(unittest.TestCase):
+    def test_worldwide_channels_envelope_is_accepted_and_summarised(self):
+        index, failures = load(FakeSession())
+        self.assertEqual({}, failures)
+        self.assertEqual(1, index.totals['worldwide_default_logos'])
+        self.assertEqual(1, index.totals['worldwide_channels_with_iptv_key'])
+        self.assertEqual(1, index.totals['iptv_org_logo_keys'])
+        self.assertEqual('3', index.totals['worldwide_channels_envelope_version'])
+        self.assertEqual(0, index.totals['rows_skipped'])
+        self.assertNotIn('worldwide_logos_first_row_keys', index.totals)
+
+    def test_bare_list_is_still_accepted_for_worldwide_channels(self):
+        session = FakeSession({'worldwide_channels': FakeResponse(body=WW_CHANNELS_ENVELOPE['channels'])})
+        index, failures = load(session)
+        self.assertIsNotNone(index)
+        self.assertEqual('', index.totals['worldwide_channels_envelope_version'])
+
+    def test_envelope_without_channels_list_is_rejected_by_name(self):
+        body = {'version': 3, 'items': []}
+        session = FakeSession({'worldwide_channels': FakeResponse(body=body)})
+        index, failures = load(session)
+        self.assertIsNone(index)
+        self.assertEqual(
+            {'worldwide_channels': 'envelope_missing_channels keys=version,items content_type=application/json'},
+            failures,
+        )
+
+    def test_empty_channels_list_is_rejected(self):
+        session = FakeSession({'worldwide_channels': FakeResponse(body={'version': 3, 'channels': []})})
+        index, failures = load(session)
+        self.assertIsNone(index)
+        self.assertEqual({'worldwide_channels': 'empty_list content_type=application/json'}, failures)
+
+    def test_dict_envelope_is_not_accepted_for_other_sources(self):
+        session = FakeSession({'iptv_channels': FakeResponse(body={'version': 1, 'channels': IPTV_CHANNELS})})
+        index, failures = load(session)
+        self.assertIsNone(index)
+        self.assertEqual(
+            {'iptv_channels': 'top_level=dict keys=version,channels content_type=application/json'},
+            failures,
+        )
+
+    def test_channels_without_ids_are_rejected_with_first_row_keys(self):
+        rows = [{'slug': 'x', 'name': 'X'}, 'junk']
+        session = FakeSession({'worldwide_channels': FakeResponse(body={'version': 3, 'channels': rows})})
+        index, failures = load(session)
+        self.assertIsNone(index)
+        self.assertEqual(
+            {'worldwide_channels': 'rows_missing_id first_row_keys=name,slug content_type=application/json'},
+            failures,
+        )
+
+    def test_logo_rows_need_channel_and_url(self):
+        rows = [{'channel': 'c', 'iptv': 'A.fr'}]
+        session = FakeSession({'worldwide_logos': FakeResponse(body=rows)})
+        index, failures = load(session)
+        self.assertIsNone(index)
+        self.assertEqual(
+            {'worldwide_logos': 'rows_missing_channel+url first_row_keys=channel,iptv content_type=application/json'},
+            failures,
+        )
+
+    def test_malformed_rows_are_skipped_not_fatal(self):
+        channels = {'version': 3, 'channels': ['junk', {'name': 'no id'}, {'id': 'c', 'iptv': 'A.fr'}]}
+        session = FakeSession({'worldwide_channels': FakeResponse(body=channels)})
+        index, failures = load(session)
+        self.assertEqual({}, failures)
+        self.assertIsNotNone(index)
+        self.assertEqual(2, index.totals['rows_skipped'])
+        self.assertEqual(1, index.totals['worldwide_channels_with_iptv_key'])
+
+    def test_key_drift_reports_key_names_only(self):
+        channels = {'version': 3, 'channels': [{'id': 'c', 'iptv_id': 'SECRET-VALUE'}]}
+        session = FakeSession({'worldwide_channels': FakeResponse(body=channels)})
+        index, failures = load(session)
+        self.assertEqual({}, failures)
+        self.assertEqual(0, index.totals['worldwide_channels_with_iptv_key'])
+        self.assertEqual('id,iptv_id', index.totals['worldwide_channels_first_row_keys'])
+        self.assertEqual('channel,iptv,parent,url,variant', index.totals['worldwide_logos_first_row_keys'])
+        self.assertNotIn('SECRET-VALUE', json.dumps(index.totals))
+
+    def test_zero_default_logos_also_reports_key_names(self):
+        logos = [{'channel': 'c', 'iptv': 'A.fr', 'variant': 'white', 'url': CDN + 'c.white.png'}]
+        session = FakeSession({'worldwide_logos': FakeResponse(body=logos)})
+        index, _ = load(session)
+        self.assertEqual(0, index.totals['worldwide_default_logos'])
+        self.assertIn('worldwide_logos_first_row_keys', index.totals)
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = {
             key: os.environ.pop(key, None)
             for key in (refresh.LOGO_ENRICHMENT_ENV, refresh.LOGO_ENRICHMENT_REPORT_ENV)
         }
-        original = refresh.load_logo_enrichment_index
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                report = os.path.join(tmp, 'report.json')
-                os.environ[refresh.LOGO_ENRICHMENT_ENV] = '1'
-                os.environ[refresh.LOGO_ENRICHMENT_REPORT_ENV] = report
+        self.original = refresh.load_logo_enrichment_index
 
-                async def failing(session):
-                    refresh._LOGO_FAILURES['worldwide_logos'] = 'http_403 content_type=text/html'
-                    return None
+    def tearDown(self):
+        refresh.load_logo_enrichment_index = self.original
+        refresh._LOGO_FAILURES.clear()
+        for key, value in self.saved.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
 
-                refresh.load_logo_enrichment_index = failing
-                result = asyncio.run(refresh.refresh_sources(None, [], 'run', heartbeat_seconds=0))
-                self.assertNotIn('logo_enrichment', result)
-                with open(report, encoding='utf-8') as stream:
-                    self.assertEqual(
-                        {'unavailable': 1, 'failed': {'worldwide_logos': 'http_403 content_type=text/html'}},
-                        json.load(stream),
-                    )
-        finally:
-            refresh.load_logo_enrichment_index = original
-            refresh._LOGO_FAILURES.clear()
-            for key, value in saved.items():
-                os.environ.pop(key, None)
-                if value is not None:
-                    os.environ[key] = value
+    def test_report_carries_the_failure_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, 'report.json')
+            os.environ[refresh.LOGO_ENRICHMENT_ENV] = '1'
+            os.environ[refresh.LOGO_ENRICHMENT_REPORT_ENV] = report
+
+            async def failing(session):
+                refresh._LOGO_FAILURES['worldwide_logos'] = 'http_403 content_type=text/html'
+                return None
+
+            refresh.load_logo_enrichment_index = failing
+            result = asyncio.run(refresh.refresh_sources(None, [], 'run', heartbeat_seconds=0))
+            self.assertNotIn('logo_enrichment', result)
+            with open(report, encoding='utf-8') as stream:
+                self.assertEqual(
+                    {'unavailable': 1, 'failed': {'worldwide_logos': 'http_403 content_type=text/html'}},
+                    json.load(stream),
+                )
+
+    def test_report_carries_the_index_summary_on_success(self):
+        index, _ = load(FakeSession())
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, 'report.json')
+            os.environ[refresh.LOGO_ENRICHMENT_REPORT_ENV] = report
+            result = asyncio.run(
+                refresh.refresh_sources(None, [], 'run', heartbeat_seconds=0, enrichment=index)
+            )
+            self.assertEqual(0, result['logo_enrichment']['records'])
+            with open(report, encoding='utf-8') as stream:
+                written = json.load(stream)
+        self.assertEqual(1, written['worldwide_default_logos'])
+        self.assertEqual(1, written['worldwide_channels_with_iptv_key'])
+        self.assertEqual('3', written['worldwide_channels_envelope_version'])
+        self.assertEqual(0, written['filled'])
 
 
 if __name__ == '__main__':

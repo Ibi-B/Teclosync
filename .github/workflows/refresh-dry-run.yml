@@ -30,8 +30,8 @@ jobs:
         run: pip install -r requirements.txt
       - name: Validate configuration
         run: python -m teclosync validate-config
-      - name: Logo enrichment unit tests
-        run: python -m unittest tests.test_logo_enrichment -v
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
       - name: Refresh with enrichment OFF
         env:
           TECLOSYNC_LOGO_ENRICHMENT: '0'
