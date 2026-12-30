@@ -27,6 +27,12 @@ MAX_MALFORMED_RATIO = 0.10
 LOGO_ENRICHMENT_ENV = 'TECLOSYNC_LOGO_ENRICHMENT'
 LOGO_ENRICHMENT_REPORT_ENV = 'TECLOSYNC_LOGO_ENRICHMENT_REPORT'
 LOGO_ENRICHMENT_TIMEOUT_SECONDS = 60
+LOGO_ENRICHMENT_HEADERS = {
+    'User-Agent': 'Teclosync/1.0 (+https://github.com/Ibi-B/Teclosync)',
+    'Accept': 'application/json',
+}
+# Per-source failure details from the latest index load (cleared on each load).
+_LOGO_FAILURES = {}
 LOGO_UPSTREAM_URLS = {
     'worldwide_logos': 'https://cdn.worldwide-tv.dev/database/logos.json',
     'worldwide_channels': 'https://cdn.worldwide-tv.dev/database/channels.json',
@@ -95,27 +101,94 @@ async def fetch_text(session, source):
     raise SourceRefreshError(source['id'], last_reason or 'source_time_budget_exceeded')
 
 
-async def _fetch_json(session, url):
+class LogoUpstreamError(Exception):
+    """A single upstream failed; the message is a short, body-free detail."""
+
+
+def _clean_detail(value, limit=80):
+    text = ''.join(ch if 32 <= ord(ch) < 127 else '?' for ch in str(value))
+    return text[:limit]
+
+
+def _content_type(response):
+    headers = getattr(response, 'headers', None)
+    try:
+        value = headers.get('Content-Type', '') if headers is not None else ''
+    except Exception:
+        value = ''
+    return _clean_detail(value, 60)
+
+
+def _with_content_type(detail, content_type):
+    return f'{detail} content_type={content_type}' if content_type else detail
+
+
+async def _fetch_json(session, name, url):
     timeout = aiohttp.ClientTimeout(total=LOGO_ENRICHMENT_TIMEOUT_SECONDS)
-    async with session.get(
-        url,
-        timeout=timeout,
-        headers={'User-Agent': 'Teclosync/0.1'},
-    ) as response:
-        if response.status != 200:
-            raise ValueError(f'http_{response.status}')
-        return json.loads(await response.text(errors='replace'))
+    try:
+        async with session.get(
+            url,
+            timeout=timeout,
+            headers=LOGO_ENRICHMENT_HEADERS,
+        ) as response:
+            content_type = _content_type(response)
+            if response.status != 200:
+                raise LogoUpstreamError(
+                    _with_content_type(f'http_{_clean_detail(response.status, 8)}', content_type)
+                )
+            text = await response.text(errors='replace')
+    except LogoUpstreamError:
+        raise
+    except Exception as error:
+        raise LogoUpstreamError(_clean_detail(type(error).__name__))
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise LogoUpstreamError(_with_content_type('invalid_json', content_type))
+    if not isinstance(payload, list):
+        detail = f'top_level={type(payload).__name__}'
+        if isinstance(payload, dict):
+            keys = ','.join(_clean_detail(key, 24) for key in list(payload)[:5])
+            detail += f' keys={keys}'
+        raise LogoUpstreamError(_with_content_type(detail, content_type))
+    if not payload:
+        raise LogoUpstreamError(_with_content_type('empty_list', content_type))
+    return payload
 
 
 async def load_logo_enrichment_index(session):
-    """Fetch the upstream logo indexes once per run; None means run unchanged."""
+    """Fetch the four upstream indexes independently; any failure means None.
+
+    All-or-nothing: a partial index is never used. Per-source failure details
+    (status, error type, content type; never a response body) are kept in
+    _LOGO_FAILURES and logged by source name.
+    """
+    _LOGO_FAILURES.clear()
+    names = list(LOGO_UPSTREAM_URLS)
+    results = await asyncio.gather(
+        *(_fetch_json(session, name, LOGO_UPSTREAM_URLS[name]) for name in names),
+        return_exceptions=True,
+    )
+    payloads = {}
+    for name, result in zip(names, results):
+        if isinstance(result, BaseException):
+            detail = (
+                str(result)
+                if isinstance(result, LogoUpstreamError)
+                else _clean_detail(type(result).__name__)
+            )
+            _LOGO_FAILURES[name] = detail
+            progress.log('logo_enrichment_unavailable', source=name, reason=detail)
+        else:
+            payloads[name] = result
+    if _LOGO_FAILURES:
+        return None
     try:
-        payloads = await asyncio.gather(
-            *(_fetch_json(session, url) for url in LOGO_UPSTREAM_URLS.values())
-        )
-        index = build_index(**dict(zip(LOGO_UPSTREAM_URLS, payloads)))
+        index = build_index(**payloads)
     except Exception as error:
-        progress.log('logo_enrichment_unavailable', reason=type(error).__name__)
+        detail = _clean_detail(f'{type(error).__name__}: {error}')
+        _LOGO_FAILURES['index'] = detail
+        progress.log('logo_enrichment_unavailable', source='index', reason=detail)
         return None
     progress.log('logo_enrichment_index', **index.summary())
     return index
@@ -301,6 +374,7 @@ async def refresh_sources(
     progress.log('refresh_start', total=len(sources), concurrency=MAX_CONCURRENT_SOURCES)
     async with aiohttp.ClientSession() as session:
         if enrichment is None and enrichment_requested:
+            _LOGO_FAILURES.clear()
             enrichment = await load_logo_enrichment_index(session)
 
         async def run(source):
@@ -348,5 +422,8 @@ async def refresh_sources(
         result['logo_enrichment'] = totals
         _write_logo_enrichment_report(totals)
     elif enrichment_requested:
-        _write_logo_enrichment_report({'unavailable': 1})
+        unavailable = {'unavailable': 1}
+        if _LOGO_FAILURES:
+            unavailable['failed'] = dict(_LOGO_FAILURES)
+        _write_logo_enrichment_report(unavailable)
     return result
