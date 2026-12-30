@@ -1,0 +1,146 @@
+name: Refresh dry run (read-only)
+
+# Runs the refresh twice with the logo enrichment OFF and ON, never publishes,
+# and holds no R2 credentials. Manual (workflow_dispatch) only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teclosync-refresh-dry-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Validate configuration
+        run: python -m teclosync validate-config
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Refresh with enrichment OFF
+        env:
+          TECLOSYNC_LOGO_ENRICHMENT: '0'
+        run: >
+          python -m teclosync refresh
+          --database state-off/teclo-sync.db
+          --output state-off/artifacts
+          --diagnostics state-off/diagnostics
+      - name: Refresh with enrichment ON
+        env:
+          TECLOSYNC_LOGO_ENRICHMENT: '1'
+          TECLOSYNC_LOGO_ENRICHMENT_REPORT: state-on/logo-enrichment.json
+        run: >
+          python -m teclosync refresh
+          --database state-on/teclo-sync.db
+          --output state-on/artifacts
+          --diagnostics state-on/diagnostics
+      - name: Compare OFF and ON
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sqlite3
+          import sys
+          from collections import Counter
+          from urllib.parse import urlsplit
+
+          COLUMNS = ['name', 'tvg_id', 'tvg_name', 'group_title', 'country', 'language',
+                     'stream_url', 'original_stream_url', 'stream_type', 'quality', 'radio']
+
+
+          def load(path):
+              connection = sqlite3.connect(path)
+              query = 'SELECT source_id, channel_key, tvg_logo, ' + ', '.join(COLUMNS) + ' FROM channels'
+              rows = {(row[0], row[1]): row[2:] for row in connection.execute(query)}
+              connection.close()
+              return rows
+
+
+          off = load('state-off/teclo-sync.db')
+          on = load('state-on/teclo-sync.db')
+          try:
+              with open('state-on/logo-enrichment.json', encoding='utf-8') as stream:
+                  totals = json.load(stream)
+          except OSError:
+              totals = {'unavailable': 1}
+
+          common = off.keys() & on.keys()
+          only_off = len(off.keys() - on.keys())
+          only_on = len(on.keys() - off.keys())
+          other_columns_changed = clobbered = filled = 0
+          hosts = Counter()
+          for key in common:
+              before, after = off[key], on[key]
+              if before[1:] != after[1:]:
+                  other_columns_changed += 1
+              if before[0]:
+                  if before[0] != after[0]:
+                      clobbered += 1
+              elif after[0]:
+                  filled += 1
+                  hosts[urlsplit(after[0]).hostname or ''] += 1
+
+          empty_off = sum(1 for value in off.values() if not value[0])
+          empty_on = sum(1 for value in on.values() if not value[0])
+          churn = only_off + only_on
+          report = {
+              'channels_off': len(off),
+              'channels_on': len(on),
+              'common_channel_keys': len(common),
+              'keys_only_in_off': only_off,
+              'keys_only_in_on': only_on,
+              'filled_in_database': filled,
+              'empty_logo_off': empty_off,
+              'empty_logo_on': empty_on,
+              'clobbered_existing_logos': clobbered,
+              'other_columns_changed': other_columns_changed,
+              'filled_by_host': dict(hosts.most_common(10)),
+              'enrichment_totals': totals,
+          }
+          lines = ['## Logo enrichment A/B (OFF vs ON)', '', '```json', json.dumps(report, indent=2, sort_keys=True), '```']
+          text = '\n'.join(lines)
+          print(text)
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              with open(summary, 'a', encoding='utf-8') as stream:
+                  stream.write(text + '\n')
+          with open('logo-enrichment-ab.json', 'w', encoding='utf-8') as stream:
+              json.dump(report, stream, indent=2, sort_keys=True)
+
+          problems = []
+          if totals.get('unavailable'):
+              problems.append('upstream logo indexes were unavailable, so nothing was tested')
+          if clobbered:
+              problems.append(f'{clobbered} existing logos were changed')
+          if other_columns_changed:
+              problems.append(f'{other_columns_changed} channels changed outside tvg_logo')
+          if not off or churn > 0.01 * len(off):
+              problems.append(f'channel keys differ between runs: {churn} of {len(off)} (upstream churn guard is 1%)')
+          if problems:
+              print('FAILED: ' + '; '.join(problems), file=sys.stderr)
+              sys.exit(1)
+
+          PY
+      - name: Upload A/B report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logo-enrichment-ab
+          path: |
+            logo-enrichment-ab.json
+            state-on/logo-enrichment.json
+            state-off/diagnostics
+            state-on/diagnostics
+          if-no-files-found: ignore
+          retention-days: 14
