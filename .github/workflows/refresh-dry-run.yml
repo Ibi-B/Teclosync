@@ -1,13 +1,9 @@
 name: Refresh dry run (read-only)
 
 # Runs the refresh twice with the logo enrichment OFF and ON, never publishes,
-# and holds no R2 credentials. The push trigger is TEMPORARY so the A/B run
-# starts on the feature branch; remove it before merging to main.
+# and holds no R2 credentials. Manual (workflow_dispatch) only.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feat/logo-enrichment-tvg-logo
 
 permissions:
   contents: read
