@@ -1,11 +1,15 @@
 import asyncio
+import json
+import os
 import sqlite3
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import aiohttp
 
 from teclosync import progress
+from teclosync.logo_enrichment import build_index, enrich_records
 from teclosync.normalizers.m3u import is_usable_stream_url, normalize_m3u_entry
 from teclosync.parsers.m3u import malformed_total, new_stats, parse_m3u
 
@@ -18,6 +22,17 @@ HEARTBEAT_SECONDS = 60
 MAX_SOURCE_SECONDS = 90
 # A feed is failed when more than this share of its entries are malformed.
 MAX_MALFORMED_RATIO = 0.10
+
+# Opt-in tvg_logo backfill. Off unless TECLOSYNC_LOGO_ENRICHMENT=1.
+LOGO_ENRICHMENT_ENV = 'TECLOSYNC_LOGO_ENRICHMENT'
+LOGO_ENRICHMENT_REPORT_ENV = 'TECLOSYNC_LOGO_ENRICHMENT_REPORT'
+LOGO_ENRICHMENT_TIMEOUT_SECONDS = 60
+LOGO_UPSTREAM_URLS = {
+    'worldwide_logos': 'https://cdn.worldwide-tv.dev/database/logos.json',
+    'worldwide_channels': 'https://cdn.worldwide-tv.dev/database/channels.json',
+    'iptv_logos': 'https://iptv-org.github.io/api/logos.json',
+    'iptv_channels': 'https://iptv-org.github.io/api/channels.json',
+}
 
 
 class SourceRefreshError(Exception):
@@ -80,7 +95,45 @@ async def fetch_text(session, source):
     raise SourceRefreshError(source['id'], last_reason or 'source_time_budget_exceeded')
 
 
-def ingest_m3u(source, source_url, text, retrieved_at, diagnostics=None):
+async def _fetch_json(session, url):
+    timeout = aiohttp.ClientTimeout(total=LOGO_ENRICHMENT_TIMEOUT_SECONDS)
+    async with session.get(
+        url,
+        timeout=timeout,
+        headers={'User-Agent': 'Teclosync/0.1'},
+    ) as response:
+        if response.status != 200:
+            raise ValueError(f'http_{response.status}')
+        return json.loads(await response.text(errors='replace'))
+
+
+async def load_logo_enrichment_index(session):
+    """Fetch the upstream logo indexes once per run; None means run unchanged."""
+    try:
+        payloads = await asyncio.gather(
+            *(_fetch_json(session, url) for url in LOGO_UPSTREAM_URLS.values())
+        )
+        index = build_index(**dict(zip(LOGO_UPSTREAM_URLS, payloads)))
+    except Exception as error:
+        progress.log('logo_enrichment_unavailable', reason=type(error).__name__)
+        return None
+    progress.log('logo_enrichment_index', **index.summary())
+    return index
+
+
+def _write_logo_enrichment_report(totals):
+    path = os.environ.get(LOGO_ENRICHMENT_REPORT_ENV)
+    if not path:
+        return
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(totals, sort_keys=True), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def ingest_m3u(source, source_url, text, retrieved_at, diagnostics=None, enrichment=None):
     records = []
     rejected = []
     rejected_count = 0
@@ -98,6 +151,9 @@ def ingest_m3u(source, source_url, text, retrieved_at, diagnostics=None):
                 })
             continue
         records.append(record)
+    if enrichment is not None:
+        # Runs after channel_key is fixed and only ever fills an empty tvg_logo.
+        records, _ = enrich_records(records, enrichment)
     if diagnostics is not None:
         diagnostics['rejected_stream_count'] = rejected_count
         diagnostics['rejected_stream_examples'] = rejected
@@ -117,13 +173,16 @@ def _diagnostic_reason(error):
     return error_type
 
 
-async def refresh_source(session, database, source, run_id, started_at):
+async def refresh_source(session, database, source, run_id, started_at, enrichment=None):
     try:
         if source['format'] != 'm3u':
             raise SourceRefreshError(source['id'], 'unsupported_format_for_refresh')
         text = await fetch_text(session, source)
         ingest_diagnostics = {}
-        records = ingest_m3u(source, source['url'], text, run_id, diagnostics=ingest_diagnostics)
+        ingest_kwargs = {'diagnostics': ingest_diagnostics}
+        if enrichment is not None:
+            ingest_kwargs['enrichment'] = enrichment
+        records = ingest_m3u(source, source['url'], text, run_id, **ingest_kwargs)
         malformed = ingest_diagnostics.get('malformed_entry_count', 0)
         parsed = ingest_diagnostics.get('parsed_entry_count', 0)
         if malformed:
@@ -220,7 +279,13 @@ async def _heartbeat(tracker, interval):
         )
 
 
-async def refresh_sources(database, sources, run_id=None, heartbeat_seconds=HEARTBEAT_SECONDS):
+async def refresh_sources(
+    database,
+    sources,
+    run_id=None,
+    heartbeat_seconds=HEARTBEAT_SECONDS,
+    enrichment=None,
+):
     if run_id is None:
         run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     started_at = datetime.now(timezone.utc).isoformat()
@@ -232,13 +297,22 @@ async def refresh_sources(database, sources, run_id=None, heartbeat_seconds=HEAR
         'in_flight': {},
         'start': time.monotonic(),
     }
+    enrichment_requested = enrichment is not None or os.environ.get(LOGO_ENRICHMENT_ENV) == '1'
     progress.log('refresh_start', total=len(sources), concurrency=MAX_CONCURRENT_SOURCES)
     async with aiohttp.ClientSession() as session:
+        if enrichment is None and enrichment_requested:
+            enrichment = await load_logo_enrichment_index(session)
+
         async def run(source):
             async with semaphore:
                 tracker['in_flight'][source['id']] = time.monotonic()
                 try:
-                    result = await refresh_source(session, database, source, run_id, started_at)
+                    refresh_kwargs = {}
+                    if enrichment is not None:
+                        refresh_kwargs['enrichment'] = enrichment
+                    result = await refresh_source(
+                        session, database, source, run_id, started_at, **refresh_kwargs
+                    )
                 finally:
                     began = tracker['in_flight'].pop(source['id'], None)
                 elapsed = time.monotonic() - began if began is not None else 0.0
@@ -267,4 +341,12 @@ async def refresh_sources(database, sources, run_id=None, heartbeat_seconds=HEAR
         failed=tracker['failed'],
         elapsed_s=time.monotonic() - tracker['start'],
     )
-    return {'run_id': run_id, 'started_at': started_at, 'sources': list(results)}
+    result = {'run_id': run_id, 'started_at': started_at, 'sources': list(results)}
+    if enrichment is not None:
+        totals = dict(enrichment.totals)
+        progress.log('logo_enrichment', **totals)
+        result['logo_enrichment'] = totals
+        _write_logo_enrichment_report(totals)
+    elif enrichment_requested:
+        _write_logo_enrichment_report({'unavailable': 1})
+    return result
