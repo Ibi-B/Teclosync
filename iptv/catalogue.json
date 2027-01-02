@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "provider": "Teclosync",
-  "releaseId": "20270101T104654Z",
-  "generatedAt": "2027-01-01T10:53:57.210491+00:00",
+  "releaseId": "20270102T095835Z",
+  "generatedAt": "2027-01-02T10:04:28.904337+00:00",
   "playlistCount": 43,
-  "channelCount": 221454,
+  "channelCount": 221233,
   "categories": [
     {
       "id": "community",
@@ -55,10 +55,10 @@
       "name": "IPTV-Org Global",
       "category": "live_tv",
       "region": "",
-      "channelCount": 10898,
+      "channelCount": 10791,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/iptv-org-global.m3u8"
+      "path": "releases/20270102T095835Z/playlists/iptv-org-global.m3u8"
     },
     {
       "id": "iptv-org-sweden",
@@ -68,27 +68,27 @@
       "channelCount": 103,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/iptv-org-sweden.m3u8"
+      "path": "releases/20270102T095835Z/playlists/iptv-org-sweden.m3u8"
     },
     {
       "id": "iptv-org-movies",
       "name": "IPTV-Org Movies",
       "category": "live_tv",
       "region": "",
-      "channelCount": 715,
+      "channelCount": 708,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/iptv-org-movies.m3u8"
+      "path": "releases/20270102T095835Z/playlists/iptv-org-movies.m3u8"
     },
     {
       "id": "iptv-org-series",
       "name": "IPTV-Org Series",
       "category": "live_tv",
       "region": "",
-      "channelCount": 450,
+      "channelCount": 447,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/iptv-org-series.m3u8"
+      "path": "releases/20270102T095835Z/playlists/iptv-org-series.m3u8"
     },
     {
       "id": "iptv-org-classic",
@@ -98,17 +98,17 @@
       "channelCount": 84,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/iptv-org-classic.m3u8"
+      "path": "releases/20270102T095835Z/playlists/iptv-org-classic.m3u8"
     },
     {
       "id": "iptv-org-animation",
       "name": "IPTV-Org Animation",
       "category": "live_tv",
       "region": "",
-      "channelCount": 166,
+      "channelCount": 165,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/iptv-org-animation.m3u8"
+      "path": "releases/20270102T095835Z/playlists/iptv-org-animation.m3u8"
     },
     {
       "id": "free-tv-curated",
@@ -118,17 +118,17 @@
       "channelCount": 2055,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/free-tv-curated.m3u8"
+      "path": "releases/20270102T095835Z/playlists/free-tv-curated.m3u8"
     },
     {
       "id": "mjh-kodi-tv",
       "name": "Matt Huisman Kodi TV",
       "category": "live_tv",
       "region": "",
-      "channelCount": 279,
+      "channelCount": 283,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/mjh-kodi-tv.m3u8"
+      "path": "releases/20270102T095835Z/playlists/mjh-kodi-tv.m3u8"
     },
     {
       "id": "xumo-play",
@@ -138,7 +138,7 @@
       "channelCount": 443,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/xumo-play.m3u8"
+      "path": "releases/20270102T095835Z/playlists/xumo-play.m3u8"
     },
     {
       "id": "plex-us",
@@ -148,7 +148,7 @@
       "channelCount": 703,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/plex-us.m3u8"
+      "path": "releases/20270102T095835Z/playlists/plex-us.m3u8"
     },
     {
       "id": "samsung-tv-plus-us",
@@ -158,7 +158,7 @@
       "channelCount": 810,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/samsung-tv-plus-us.m3u8"
+      "path": "releases/20270102T095835Z/playlists/samsung-tv-plus-us.m3u8"
     },
     {
       "id": "roku-channel",
@@ -168,7 +168,7 @@
       "channelCount": 328,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/roku-channel.m3u8"
+      "path": "releases/20270102T095835Z/playlists/roku-channel.m3u8"
     },
     {
       "id": "amazon-fire-tv",
@@ -178,7 +178,7 @@
       "channelCount": 122,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/amazon-fire-tv.m3u8"
+      "path": "releases/20270102T095835Z/playlists/amazon-fire-tv.m3u8"
     },
     {
       "id": "cineverse",
@@ -188,7 +188,7 @@
       "channelCount": 29,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/cineverse.m3u8"
+      "path": "releases/20270102T095835Z/playlists/cineverse.m3u8"
     },
     {
       "id": "tcl-plus",
@@ -198,7 +198,7 @@
       "channelCount": 489,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/tcl-plus.m3u8"
+      "path": "releases/20270102T095835Z/playlists/tcl-plus.m3u8"
     },
     {
       "id": "tcl-channels",
@@ -208,7 +208,7 @@
       "channelCount": 593,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/tcl-channels.m3u8"
+      "path": "releases/20270102T095835Z/playlists/tcl-channels.m3u8"
     },
     {
       "id": "distro-tv",
@@ -218,7 +218,7 @@
       "channelCount": 336,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/distro-tv.m3u8"
+      "path": "releases/20270102T095835Z/playlists/distro-tv.m3u8"
     },
     {
       "id": "vizio-watchfree",
@@ -228,7 +228,7 @@
       "channelCount": 482,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/vizio-watchfree.m3u8"
+      "path": "releases/20270102T095835Z/playlists/vizio-watchfree.m3u8"
     },
     {
       "id": "localnow",
@@ -238,7 +238,7 @@
       "channelCount": 515,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/localnow.m3u8"
+      "path": "releases/20270102T095835Z/playlists/localnow.m3u8"
     },
     {
       "id": "vidaa-free-tv",
@@ -248,7 +248,7 @@
       "channelCount": 769,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/vidaa-free-tv.m3u8"
+      "path": "releases/20270102T095835Z/playlists/vidaa-free-tv.m3u8"
     },
     {
       "id": "whale-tv-plus",
@@ -258,7 +258,7 @@
       "channelCount": 360,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/whale-tv-plus.m3u8"
+      "path": "releases/20270102T095835Z/playlists/whale-tv-plus.m3u8"
     },
     {
       "id": "rakuten-tv-se",
@@ -268,7 +268,7 @@
       "channelCount": 170,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/rakuten-tv-se.m3u8"
+      "path": "releases/20270102T095835Z/playlists/rakuten-tv-se.m3u8"
     },
     {
       "id": "rakuten-tv-de",
@@ -278,7 +278,7 @@
       "channelCount": 159,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/rakuten-tv-de.m3u8"
+      "path": "releases/20270102T095835Z/playlists/rakuten-tv-de.m3u8"
     },
     {
       "id": "lg-channels-se",
@@ -288,7 +288,7 @@
       "channelCount": 207,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/lg-channels-se.m3u8"
+      "path": "releases/20270102T095835Z/playlists/lg-channels-se.m3u8"
     },
     {
       "id": "lg-channels-gb",
@@ -298,7 +298,7 @@
       "channelCount": 340,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/lg-channels-gb.m3u8"
+      "path": "releases/20270102T095835Z/playlists/lg-channels-gb.m3u8"
     },
     {
       "id": "samsung-nordics-se",
@@ -308,7 +308,7 @@
       "channelCount": 75,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/samsung-nordics-se.m3u8"
+      "path": "releases/20270102T095835Z/playlists/samsung-nordics-se.m3u8"
     },
     {
       "id": "samsung-nordics-dk",
@@ -318,7 +318,7 @@
       "channelCount": 20,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/samsung-nordics-dk.m3u8"
+      "path": "releases/20270102T095835Z/playlists/samsung-nordics-dk.m3u8"
     },
     {
       "id": "samsung-nordics-fi",
@@ -328,7 +328,7 @@
       "channelCount": 19,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/samsung-nordics-fi.m3u8"
+      "path": "releases/20270102T095835Z/playlists/samsung-nordics-fi.m3u8"
     },
     {
       "id": "orphanedfilms-vod",
@@ -338,7 +338,7 @@
       "channelCount": 1394,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/orphanedfilms-vod.m3u8"
+      "path": "releases/20270102T095835Z/playlists/orphanedfilms-vod.m3u8"
     },
     {
       "id": "freemoviesplus",
@@ -348,17 +348,17 @@
       "channelCount": 17,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/freemoviesplus.m3u8"
+      "path": "releases/20270102T095835Z/playlists/freemoviesplus.m3u8"
     },
     {
       "id": "health-1928b85a7a7847c0",
       "name": "Verified list 1928b8",
       "category": "community",
       "region": "",
-      "channelCount": 6230,
+      "channelCount": 6228,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-1928b85a7a7847c0.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-1928b85a7a7847c0.m3u8"
     },
     {
       "id": "health-5a578ed64dec2945",
@@ -368,7 +368,7 @@
       "channelCount": 1737,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-5a578ed64dec2945.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-5a578ed64dec2945.m3u8"
     },
     {
       "id": "health-b1c6008c1a0f4fb4",
@@ -378,7 +378,7 @@
       "channelCount": 3416,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-b1c6008c1a0f4fb4.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-b1c6008c1a0f4fb4.m3u8"
     },
     {
       "id": "health-b7ab1ab8f736311e",
@@ -388,27 +388,27 @@
       "channelCount": 29003,
       "status": "failed",
       "dataState": "retained_last_good",
-      "path": "releases/20270101T104654Z/playlists/health-b7ab1ab8f736311e.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-b7ab1ab8f736311e.m3u8"
     },
     {
       "id": "health-c256034a77af6f1c",
       "name": "Verified list c25603",
       "category": "community",
       "region": "",
-      "channelCount": 6230,
+      "channelCount": 6228,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-c256034a77af6f1c.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-c256034a77af6f1c.m3u8"
     },
     {
       "id": "health-c54611914d97aea4",
       "name": "Verified list c54611",
       "category": "community",
       "region": "",
-      "channelCount": 6230,
+      "channelCount": 6228,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-c54611914d97aea4.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-c54611914d97aea4.m3u8"
     },
     {
       "id": "health-c78fa7e9d51d42c9",
@@ -418,17 +418,17 @@
       "channelCount": 3311,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-c78fa7e9d51d42c9.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-c78fa7e9d51d42c9.m3u8"
     },
     {
       "id": "health-cbafde77dcada21f",
       "name": "Verified list cbafde",
       "category": "community",
       "region": "",
-      "channelCount": 29732,
+      "channelCount": 29736,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-cbafde77dcada21f.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-cbafde77dcada21f.m3u8"
     },
     {
       "id": "health-d480b8c78db863e3",
@@ -438,7 +438,7 @@
       "channelCount": 22043,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-d480b8c78db863e3.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-d480b8c78db863e3.m3u8"
     },
     {
       "id": "health-e80c89cd64f049fc",
@@ -446,9 +446,9 @@
       "category": "community",
       "region": "",
       "channelCount": 32978,
-      "status": "failed",
-      "dataState": "retained_last_good",
-      "path": "releases/20270101T104654Z/playlists/health-e80c89cd64f049fc.m3u8"
+      "status": "healthy",
+      "dataState": "fresh",
+      "path": "releases/20270102T095835Z/playlists/health-e80c89cd64f049fc.m3u8"
     },
     {
       "id": "health-fcadb832f3582e6e",
@@ -458,7 +458,7 @@
       "channelCount": 9739,
       "status": "failed",
       "dataState": "retained_last_good",
-      "path": "releases/20270101T104654Z/playlists/health-fcadb832f3582e6e.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-fcadb832f3582e6e.m3u8"
     },
     {
       "id": "health-fcf0542b79c5f5a3",
@@ -468,17 +468,17 @@
       "channelCount": 21994,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-fcf0542b79c5f5a3.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-fcf0542b79c5f5a3.m3u8"
     },
     {
       "id": "health-ff520a2227d521fd",
       "name": "Verified list ff520a",
       "category": "community",
       "region": "",
-      "channelCount": 25681,
+      "channelCount": 25576,
       "status": "healthy",
       "dataState": "fresh",
-      "path": "releases/20270101T104654Z/playlists/health-ff520a2227d521fd.m3u8"
+      "path": "releases/20270102T095835Z/playlists/health-ff520a2227d521fd.m3u8"
     }
   ]
 }
